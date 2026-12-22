@@ -442,9 +442,9 @@ impl FromStr for Pem {
 }
 
 /*
-* pre-eb ->          base64finl -> post-eb
-*        -> base64lines-|---------->
-*            |_|
+ * pre-eb ->          base64finl -> post-eb
+ *        -> base64lines-|---------->
+ *            |_|
  */
 #[derive(Debug, Default, PartialEq, Eq, Clone, Copy)]
 enum PemParsingState {
@@ -472,10 +472,7 @@ fn base64_finl(lines: &[&str]) -> Result<String, Error> {
 }
 
 fn is_base64_finl(line: &str) -> bool {
-    if line.contains("=") {
-        return true;
-    }
-    false
+    line.contains("=")
 }
 
 #[cfg(test)]
