@@ -46,6 +46,8 @@
 
 #![forbid(unsafe_code)]
 
+use std::sync::Arc;
+
 use error::Error;
 use nom::{IResult, Parser};
 use tsumiki::decoder::{DecodableFrom, Decoder};
@@ -73,15 +75,39 @@ pub mod error;
 /// let der: Der = bytes.decode()?;
 /// # Ok::<(), Box<dyn std::error::Error>>(())
 /// ```
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone)]
 pub struct Der {
     elements: Vec<Tlv>,
+    raw: Option<Arc<[u8]>>,
 }
+
+impl PartialEq for Der {
+    fn eq(&self, other: &Self) -> bool {
+        self.elements == other.elements
+    }
+}
+
+impl Eq for Der {}
 
 impl Der {
     /// Returns a slice of TLV elements in this DER structure.
     pub fn elements(&self) -> &[Tlv] {
         &self.elements
+    }
+
+    /// Returns the exact original DER/BER encoded bytes that this structure
+    /// was parsed from, if available.
+    ///
+    /// Returns `None` for programmatically constructed structures created via
+    /// [`Der::new`].
+    pub fn raw(&self) -> Option<&[u8]> {
+        self.raw.as_deref()
+    }
+
+    /// Returns a shared reference to the original DER/BER encoded bytes,
+    /// enabling zero-copy sharing with downstream layers such as `tsumiki-asn1`.
+    pub fn raw_arc(&self) -> Option<&Arc<[u8]>> {
+        self.raw.as_ref()
     }
 
     /// Creates a new DER structure from a vector of TLV elements.
@@ -95,8 +121,78 @@ impl Der {
     /// let der = Der::new(vec![tlv]);
     /// ```
     pub fn new(elements: Vec<Tlv>) -> Self {
-        Der { elements }
+        Der {
+            elements,
+            raw: None,
+        }
     }
+
+    fn parse_bytes(slice: &[u8]) -> Result<Der, Error> {
+        let mut tlvs = Vec::new();
+        let mut input = slice;
+        while !input.is_empty() {
+            let (new_input, tlv) = Tlv::parse(input).map_err(|e| match e {
+                nom::Err::Error(e) => Error::Parser(e.code),
+                nom::Err::Incomplete(e) => Error::ParserIncomplete(e),
+                nom::Err::Failure(e) => Error::Parser(e.code),
+            })?;
+            input = new_input;
+            tlvs.push(tlv);
+        }
+        Ok(Der {
+            elements: tlvs,
+            raw: Some(Arc::from(slice)),
+        })
+    }
+}
+
+/// Extracts the exact original encoded bytes (tag, length, and value) of the
+/// `index`-th direct child TLV inside a constructed TLV (such as an X.509
+/// `Certificate` or `CertificateList` outer `SEQUENCE`).
+///
+/// This scans only the outer TLV header and preceding sibling headers without
+/// recursively parsing child contents or allocating, and preserves non-canonical
+/// / BER length encodings verbatim.
+///
+/// Returns `None` if `der` is not a valid constructed TLV or has fewer than
+/// `index + 1` direct children.
+///
+/// # Example
+///
+/// ```
+/// use tsumiki_der::extract_child_tlv_bytes;
+///
+/// // SEQUENCE { INTEGER 7, INTEGER 8 }
+/// let bytes = [0x30, 0x06, 0x02, 0x01, 0x07, 0x02, 0x01, 0x08];
+/// assert_eq!(extract_child_tlv_bytes(&bytes, 0), Some(&[0x02, 0x01, 0x07][..]));
+/// assert_eq!(extract_child_tlv_bytes(&bytes, 1), Some(&[0x02, 0x01, 0x08][..]));
+/// assert_eq!(extract_child_tlv_bytes(&bytes, 2), None);
+/// ```
+pub fn extract_child_tlv_bytes(der: &[u8], index: usize) -> Option<&[u8]> {
+    let (after_tag, tag) = parse_tag(der).ok()?;
+    if !tag.is_constructed() {
+        return None;
+    }
+    let (after_len, length) = parse_length(after_tag).ok()?;
+    let length = usize::try_from(length).ok()?;
+    let mut cursor = after_len.get(..length)?;
+
+    let mut current = 0;
+    while !cursor.is_empty() {
+        let start = cursor;
+        let (after_child_tag, _) = parse_tag(cursor).ok()?;
+        let (after_child_len, child_len) = parse_length(after_child_tag).ok()?;
+        let child_len = usize::try_from(child_len).ok()?;
+        let (_, rest) = after_child_len.split_at_checked(child_len)?;
+        let consumed = start.len() - rest.len();
+        if current == index {
+            return start.get(..consumed);
+        }
+        cursor = rest;
+        current += 1;
+    }
+
+    None
 }
 
 impl EncodableTo<Der> for Vec<u8> {}
@@ -119,18 +215,7 @@ impl Decoder<Vec<u8>, Der> for Vec<u8> {
     type Error = Error;
 
     fn decode(&self) -> Result<Der, Self::Error> {
-        let mut tlvs = Vec::new();
-        let mut input = self.as_slice();
-        while !input.is_empty() {
-            let (new_input, tlv) = Tlv::parse(input).map_err(|e| match e {
-                nom::Err::Error(e) => Error::Parser(e.code),
-                nom::Err::Incomplete(e) => Error::ParserIncomplete(e),
-                nom::Err::Failure(e) => Error::Parser(e.code),
-            })?;
-            input = new_input;
-            tlvs.push(tlv);
-        }
-        Ok(Der { elements: tlvs })
+        Der::parse_bytes(self.as_slice())
     }
 }
 
@@ -140,18 +225,7 @@ impl Decoder<&[u8], Der> for &[u8] {
     type Error = Error;
 
     fn decode(&self) -> Result<Der, Self::Error> {
-        let mut tlvs = Vec::new();
-        let mut input = *self;
-        while !input.is_empty() {
-            let (new_input, tlv) = Tlv::parse(input).map_err(|e| match e {
-                nom::Err::Error(e) => Error::Parser(e.code),
-                nom::Err::Incomplete(e) => Error::ParserIncomplete(e),
-                nom::Err::Failure(e) => Error::Parser(e.code),
-            })?;
-            input = new_input;
-            tlvs.push(tlv);
-        }
-        Ok(Der { elements: tlvs })
+        Der::parse_bytes(self)
     }
 }
 
@@ -635,97 +709,99 @@ mod tests {
     #[rstest(input, expected,
         case(
             vec![0x02, 0x01, 0x01],
-            Tlv{
-                tag: Tag::Primitive(PrimitiveTag::Integer, 0x02) ,
-                value: Value::Data(vec![0x01])
-            }
+            Tlv::new_primitive(
+                Tag::Primitive(PrimitiveTag::Integer, 0x02),
+                vec![0x01]
+            )
         ),
         case(
             vec![0x02, 0x09, 0x00, 0x80, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01],
-            Tlv {
-                tag: Tag::Primitive(PrimitiveTag::Integer, 0x02),
-                value: Value::Data(vec![0x00, 0x80, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01])
-            }
+            Tlv::new_primitive(
+                Tag::Primitive(PrimitiveTag::Integer, 0x02),
+                vec![0x00, 0x80, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01]
+            )
         ),
         case(
             vec![0x13, 0x02, 0x68, 0x69],
-            Tlv{
-                tag: Tag::Primitive(PrimitiveTag::PrintableString, 0x13),
-                value: Value::Data(vec![0x68, 0x69])
-            }
+            Tlv::new_primitive(
+                Tag::Primitive(PrimitiveTag::PrintableString, 0x13),
+                vec![0x68, 0x69]
+            )
         ),
         case(
             vec![0x16, 0x02, 0x68, 0x69],
-            Tlv{
-                tag: Tag::Primitive(PrimitiveTag::IA5String, 0x16),
-                value: Value::Data(vec![0x68, 0x69])
-            }
+            Tlv::new_primitive(
+                Tag::Primitive(PrimitiveTag::IA5String, 0x16),
+                vec![0x68, 0x69]
+            )
         ),
         case(
             vec![0x0c, 0x04, 0xf0, 0x9f, 0x98, 0x8e],
-            Tlv{
-                tag: Tag::Primitive(PrimitiveTag::UTF8String, 0x0c),
-                value: Value::Data(vec![0xf0, 0x9f, 0x98, 0x8e])
-            }
+            Tlv::new_primitive(
+                Tag::Primitive(PrimitiveTag::UTF8String, 0x0c),
+                vec![0xf0, 0x9f, 0x98, 0x8e]
+            )
         ),
         case(
             vec![0x17, 0x11, 0x31, 0x39, 0x31, 0x32, 0x31, 0x35, 0x31, 0x39, 0x30, 0x32, 0x31, 0x30, 0x2d, 0x30, 0x38, 0x30, 0x30],
-            Tlv {
-            tag: Tag::Primitive(PrimitiveTag::UTCTime, 0x17),
-            value: Value::Data(vec![
-                0x31, 0x39, 0x31, 0x32, 0x31, 0x35, 0x31, 0x39, 0x30, 0x32, 0x31, 0x30, 0x2d, 0x30,
-                0x38, 0x30, 0x30,
-        ])}),
+            Tlv::new_primitive(
+                Tag::Primitive(PrimitiveTag::UTCTime, 0x17),
+                vec![
+                    0x31, 0x39, 0x31, 0x32, 0x31, 0x35, 0x31, 0x39, 0x30, 0x32, 0x31, 0x30, 0x2d, 0x30,
+                    0x38, 0x30, 0x30,
+                ]
+            )
+        ),
         case(
             vec![0x18, 0x0d, 0x31, 0x39, 0x31, 0x32, 0x31, 0x36, 0x30, 0x33, 0x30, 0x32, 0x31, 0x30, 0x5a],
-            Tlv{
-                tag: Tag::Primitive(PrimitiveTag::GeneralizedTime, 0x18),
-                value: Value::Data(vec![0x31, 0x39, 0x31, 0x32, 0x31, 0x36, 0x30, 0x33, 0x30, 0x32, 0x31, 0x30, 0x5a])
-            }
+            Tlv::new_primitive(
+                Tag::Primitive(PrimitiveTag::GeneralizedTime, 0x18),
+                vec![0x31, 0x39, 0x31, 0x32, 0x31, 0x36, 0x30, 0x33, 0x30, 0x32, 0x31, 0x30, 0x5a]
+            )
         ),
         case(
             vec![0x06, 0x09, 0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x01, 0x0b],
-            Tlv {
-                tag: Tag::Primitive(PrimitiveTag::ObjectIdentifier, 0x06),
-                 value: Value::Data(vec![0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x01, 0x0b])
-            }
+            Tlv::new_primitive(
+                Tag::Primitive(PrimitiveTag::ObjectIdentifier, 0x06),
+                vec![0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x01, 0x0b]
+            )
         ),
         case(
             vec![0x05, 0x00],
-            Tlv {
-                tag: Tag::Primitive(PrimitiveTag::Null, 0x05),
-                value: Value::Data(vec![])
-            }
+            Tlv::new_primitive(
+                Tag::Primitive(PrimitiveTag::Null, 0x05),
+                vec![]
+            )
         ),
         case(
             vec![0x04, 0x04, 0x03, 0x02, 0x06, 0xa0],
-            Tlv {
-                tag: Tag::Primitive(PrimitiveTag::OctetString, 0x04),
-                value: Value::Data(vec![0x03, 0x02, 0x06, 0xa0])
-            }
+            Tlv::new_primitive(
+                Tag::Primitive(PrimitiveTag::OctetString, 0x04),
+                vec![0x03, 0x02, 0x06, 0xa0]
+            )
         ),
         case(
             vec![0x03, 0x04, 0x06, 0x6e, 0x5d, 0xc0],
-            Tlv {
-                tag: Tag::Primitive(PrimitiveTag::BitString, 0x03),
-                value: Value::Data(vec![0x06, 0x6e, 0x5d, 0xc0])
-            }
+            Tlv::new_primitive(
+                Tag::Primitive(PrimitiveTag::BitString, 0x03),
+                vec![0x06, 0x6e, 0x5d, 0xc0]
+            )
         ),
         // ENUMERATED: keyCompromise (CRLReason value 1) per RFC 5280 §5.3.1
         case(
             vec![0x0a, 0x01, 0x01],
-            Tlv {
-                tag: Tag::Primitive(PrimitiveTag::Enumerated, 0x0a),
-                value: Value::Data(vec![0x01])
-            }
+            Tlv::new_primitive(
+                Tag::Primitive(PrimitiveTag::Enumerated, 0x0a),
+                vec![0x01]
+            )
         ),
         // ENUMERATED: multi-byte value (256)
         case(
             vec![0x0a, 0x02, 0x01, 0x00],
-            Tlv {
-                tag: Tag::Primitive(PrimitiveTag::Enumerated, 0x0a),
-                value: Value::Data(vec![0x01, 0x00])
-            }
+            Tlv::new_primitive(
+                Tag::Primitive(PrimitiveTag::Enumerated, 0x0a),
+                vec![0x01, 0x00]
+            )
         )
     )]
     fn test_tlv_parse_primitive(input: Vec<u8>, expected: Tlv) {
@@ -736,25 +812,14 @@ mod tests {
     #[rstest(input, expected,
         case(
             vec![0x30, 0x09, 0x02, 0x01, 0x07, 0x02, 0x01, 0x08, 0x02, 0x01, 0x09],
-            Tlv {
-                tag: Tag::Primitive(PrimitiveTag::Sequence,  0x30),
-                value: Value::Tlv(
-                    vec![
-                        Tlv {
-                            tag: Tag::Primitive(PrimitiveTag::Integer, 0x02),
-                            value: Value::Data(vec![0x07])
-                        },
-                        Tlv {
-                            tag: Tag::Primitive(PrimitiveTag::Integer, 0x02),
-                            value: Value::Data(vec![0x08])
-                        },
-                        Tlv {
-                            tag: Tag::Primitive(PrimitiveTag::Integer, 0x02),
-                            value: Value::Data(vec![0x09])
-                        }
-                    ]
-                )
-            }
+            Tlv::new_constructed(
+                Tag::Primitive(PrimitiveTag::Sequence, 0x30),
+                vec![
+                    Tlv::new_primitive(Tag::Primitive(PrimitiveTag::Integer, 0x02), vec![0x07]),
+                    Tlv::new_primitive(Tag::Primitive(PrimitiveTag::Integer, 0x02), vec![0x08]),
+                    Tlv::new_primitive(Tag::Primitive(PrimitiveTag::Integer, 0x02), vec![0x09]),
+                ]
+            )
         )
     )]
     fn test_tlv_parse_structured(input: Vec<u8>, expected: Tlv) {
@@ -896,5 +961,71 @@ e8ZYGIc4gvs5McdrVUyYGUs=
             .expect("Failed to decode Vec<u8> to Der");
 
         assert_eq!(original_der, decoded_der);
+    }
+
+    #[test]
+    fn test_der_raw_and_equality() {
+        let bytes: Vec<u8> = vec![0x30, 0x06, 0x02, 0x01, 0x07, 0x02, 0x01, 0x08];
+        let der_vec: Der = bytes.decode().unwrap();
+        let der_slice: Der = bytes.as_slice().decode().unwrap();
+
+        assert_eq!(der_vec.raw(), Some(bytes.as_slice()));
+        assert_eq!(der_slice.raw(), Some(bytes.as_slice()));
+        assert!(der_vec.raw_arc().is_some());
+
+        // Programmatically constructed Der has no raw bytes, but compares equal to parsed Der.
+        let constructed = Der::new(der_vec.elements().to_vec());
+        assert_eq!(constructed.raw(), None);
+        assert!(constructed.raw_arc().is_none());
+        assert_eq!(der_vec, constructed);
+    }
+
+    #[test]
+    fn test_extract_child_tlv_bytes() {
+        // SEQUENCE { INTEGER 7, INTEGER 8, NULL }
+        let bytes = [
+            0x30, 0x08, // outer SEQUENCE
+            0x02, 0x01, 0x07, // child 0
+            0x02, 0x01, 0x08, // child 1
+            0x05, 0x00, // child 2
+        ];
+
+        assert_eq!(
+            crate::extract_child_tlv_bytes(&bytes, 0),
+            Some(&bytes[2..5])
+        );
+        assert_eq!(
+            crate::extract_child_tlv_bytes(&bytes, 1),
+            Some(&bytes[5..8])
+        );
+        assert_eq!(
+            crate::extract_child_tlv_bytes(&bytes, 2),
+            Some(&bytes[8..10])
+        );
+        assert_eq!(crate::extract_child_tlv_bytes(&bytes, 3), None);
+
+        // Non-constructed outer TLV, empty input, and truncated input return None.
+        assert_eq!(crate::extract_child_tlv_bytes(&[0x02, 0x01, 0x2a], 0), None);
+        assert_eq!(crate::extract_child_tlv_bytes(&[], 0), None);
+        assert_eq!(crate::extract_child_tlv_bytes(&[0x30, 0x05, 0x02], 0), None);
+    }
+
+    #[test]
+    fn test_der_raw_and_extract_preserves_non_canonical_ber() {
+        // SEQUENCE with non-canonical long-form length (0x81 0x04) containing
+        // INTEGER 42 with non-canonical long-form length (0x81 0x01).
+        let ber_bytes: Vec<u8> = vec![0x30, 0x81, 0x04, 0x02, 0x81, 0x01, 0x2a];
+        let der: Der = ber_bytes.decode().unwrap();
+
+        assert_eq!(der.raw(), Some(ber_bytes.as_slice()));
+        assert_eq!(
+            crate::extract_child_tlv_bytes(der.raw().unwrap(), 0),
+            Some(&ber_bytes[3..7])
+        );
+
+        // Re-encoding produces canonical DER, different from the original BER bytes.
+        let canonical: Vec<u8> = der.encode().unwrap();
+        assert_eq!(canonical, vec![0x30, 0x03, 0x02, 0x01, 0x2a]);
+        assert_ne!(der.raw().unwrap(), canonical.as_slice());
     }
 }
