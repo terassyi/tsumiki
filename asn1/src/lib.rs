@@ -774,8 +774,10 @@ impl BMPString {
             return Err(Error::BmpStringOddLength(bytes.len()));
         }
         let data: Vec<u16> = bytes
-            .chunks_exact(2)
-            .map(|chunk| u16::from_be_bytes([chunk[0], chunk[1]]))
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|&chunk| u16::from_be_bytes(chunk))
             .collect();
         Self::try_from(data)
     }
