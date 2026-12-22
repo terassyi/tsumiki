@@ -60,6 +60,7 @@ use serde::{Deserialize, Serialize, ser::SerializeStruct};
 use tsumiki::decoder::{DecodableFrom, Decoder};
 use tsumiki::encoder::{EncodableTo, Encoder};
 use tsumiki_asn1::{ASN1Object, BitString, Element, Integer, ObjectIdentifier};
+use tsumiki_der::Der;
 use tsumiki_pem::{FromPem, Pem};
 use tsumiki_pkix_types::{
     AlgorithmIdentifier, CertificateSerialNumber, Name, OidName, SubjectPublicKeyInfo, Time,
@@ -485,12 +486,12 @@ impl Decoder<ASN1Object, Certificate> for ASN1Object {
             });
         }
 
-        let mut cert: Certificate = elements.first().ok_or(Error::EmptyCertificate)?.decode()?;
-        cert.tbs_der = self
+        let cert: Certificate = elements.first().ok_or(Error::EmptyCertificate)?.decode()?;
+        let tbs_der = self
             .raw()
-            .and_then(|raw| tsumiki_der::extract_child_tlv_bytes(raw, 0))
-            .map(|bytes| bytes.to_vec());
-        Ok(cert)
+            .and_then(|raw| Der::extract_child_tlv_bytes(raw, 0))
+            .map(<[u8]>::to_vec);
+        Ok(Certificate { tbs_der, ..cert })
     }
 }
 
@@ -599,7 +600,7 @@ impl tsumiki_pem::FromPem for Certificate {
 
         // Decode PEM to DER bytes
         let der_bytes: Vec<u8> = pem.decode()?;
-        let der: tsumiki_der::Der = der_bytes.decode()?;
+        let der: Der = der_bytes.decode()?;
 
         // Decode DER to ASN1Object
         let asn1_obj: ASN1Object = der

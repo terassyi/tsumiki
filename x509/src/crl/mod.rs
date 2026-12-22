@@ -477,15 +477,15 @@ impl Decoder<ASN1Object, CertificateList> for ASN1Object {
                 actual: elements.len(),
             });
         }
-        let mut crl: CertificateList = elements
+        let crl: CertificateList = elements
             .first()
             .ok_or(Error::EmptyCertificateList)?
             .decode()?;
-        crl.tbs_der = self
+        let tbs_der = self
             .raw()
-            .and_then(|raw| tsumiki_der::extract_child_tlv_bytes(raw, 0))
-            .map(|bytes| bytes.to_vec());
-        Ok(crl)
+            .and_then(|raw| Der::extract_child_tlv_bytes(raw, 0))
+            .map(<[u8]>::to_vec);
+        Ok(CertificateList { tbs_der, ..crl })
     }
 }
 
