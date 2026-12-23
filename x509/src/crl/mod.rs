@@ -368,17 +368,38 @@ impl Encoder<TBSCertList, Element> for TBSCertList {
 }
 
 /// A complete, signed X.509 Certificate Revocation List (RFC 5280 §5.1).
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CertificateList {
     tbs_cert_list: TBSCertList,
     signature_algorithm: AlgorithmIdentifier,
     signature_value: BitString,
+    #[serde(skip)]
+    tbs_der: Option<Vec<u8>>,
+}
+
+impl PartialEq for CertificateList {
+    fn eq(&self, other: &Self) -> bool {
+        self.tbs_cert_list == other.tbs_cert_list
+            && self.signature_algorithm == other.signature_algorithm
+            && self.signature_value == other.signature_value
+    }
 }
 
 impl CertificateList {
     /// The to-be-signed CRL contents.
     pub fn tbs_cert_list(&self) -> &TBSCertList {
         &self.tbs_cert_list
+    }
+
+    /// The exact original DER-encoded bytes of `tbsCertList`, if captured
+    /// during parsing.
+    ///
+    /// Signature verification (RFC 5280 §5.1.1.1) hashes these exact original
+    /// bytes rather than a re-encoded representation. Returns `None` when the
+    /// CRL was constructed without raw DER input (for example, decoded directly
+    /// from an in-memory [`Element`] or deserialized via `serde`).
+    pub fn tbs_der(&self) -> Option<&[u8]> {
+        self.tbs_der.as_deref()
     }
 
     /// The algorithm used to produce `signature_value`.
@@ -423,6 +444,7 @@ impl Decoder<Element, CertificateList> for Element {
             tbs_cert_list,
             signature_algorithm,
             signature_value,
+            tbs_der: None,
         })
     }
 }
@@ -455,10 +477,15 @@ impl Decoder<ASN1Object, CertificateList> for ASN1Object {
                 actual: elements.len(),
             });
         }
-        elements
+        let crl: CertificateList = elements
             .first()
             .ok_or(Error::EmptyCertificateList)?
-            .decode()
+            .decode()?;
+        let tbs_der = self
+            .raw()
+            .and_then(|raw| Der::extract_child_tlv_bytes(raw, 0))
+            .map(<[u8]>::to_vec);
+        Ok(CertificateList { tbs_der, ..crl })
     }
 }
 
@@ -735,5 +762,155 @@ mod tests {
         let elem = Element::Sequence(vec![alg_elem(), name_elem()]);
         let decoded: Result<CertificateList, _> = elem.decode();
         assert!(decoded.is_err());
+    }
+
+    // Real-world v2 CRL generated with OpenSSL (no revoked entries, crlNumber = 0x1000)
+    const TEST_CRL_EMPTY_PEM: &str = r"-----BEGIN X509 CRL-----
+MIIBdTBfAgEBMA0GCSqGSIb3DQEBCwUAMBoxGDAWBgNVBAMMD1RzdW1pa2kgVGVz
+dCBDQRcNMjYwNzIwMDgxODU5WhgPMjEyNjA2MjYwODE4NTlaoA8wDTALBgNVHRQE
+BAICEAAwDQYJKoZIhvcNAQELBQADggEBAGsxKKLFjXXBaoTIz+ZSAvNlDEx0Q2Jo
+dWC9iOMTnMUEhlbsDos+nGVuqxLLFoIpOTqTPwb9ox1ALZpX9PJD8lOWdPWTtmUp
+yN55jNlEWf30AC+OQb73qhL01B3lsGjnfCfDHfCf6XBE07W1x3SHz+RBnxGfXpXt
+2uROozEuVFvdea5IWz6m7Rz0MeiB1+7juVnYcoGuKVHnVhIGMTaYDUnsKYXz1uPk
+BMEDY/um2SKvSV5zRB1Id1ZPTeiICBMNwU5FMU91b5RWQx+z9lNp8Ok8XpaAHHfH
+FSzQ2hXjovNnUwTSlxNyuD4U9mpir6YPIzuYBIlwoM1+ceQWEW7ishg=
+-----END X509 CRL-----";
+
+    // Real-world v2 CRL generated with OpenSSL (one revoked entry + entry extension)
+    const TEST_CRL_REVOKED_PEM: &str = r"-----BEGIN X509 CRL-----
+MIIBmzCBhAIBATANBgkqhkiG9w0BAQsFADAaMRgwFgYDVQQDDA9Uc3VtaWtpIFRl
+c3QgQ0EXDTI2MDcyMDA4MTg1OVoYDzIxMjYwNjI2MDgxODU5WjAjMCECAhABFw0y
+NTA2MDEwMDAwMDBaMAwwCgYDVR0VBAMKAQGgDzANMAsGA1UdFAQEAgIQAjANBgkq
+hkiG9w0BAQsFAAOCAQEABn6jueC7oPeFjBGPADZiEeZhsCcg/YY95hKlpT/2oKnI
+kBSq++D790Zx9iu8GItIaUDdHz3NZxOQB4c9Uak/48RUqiRUAQykWbY0kbQZHuQt
+zhEthOUdJUF2B7TQXff6Fb0cJ0ncTKQPkC4Wsq8BUVfhcZEgLOFYAKoG3pXfyazL
+MKubTtAZr/Btt/h9BKqePtVRPP7N5RMVFVhk9JZG8gHe1EM3UknwRrj4hNWAD9xa
+NmHYMzU+rYQhKGj/1mHPAeoGbI+1VtLC61zMoZ6AW/aFqvIxDZQsHkh4TiHQXWUs
+7z6FI8EtahVSpiOvY+V8KQh7qBsmAVQZ33P/YQ9dpw==
+-----END X509 CRL-----";
+
+    /// Independent minimal TLV length parser used as test oracle to locate
+    /// the first child TLV (tbsCertList) directly inside raw DER bytes.
+    fn extract_first_child_tlv(der: &[u8]) -> &[u8] {
+        fn read_tlv_span(buf: &[u8]) -> (usize, usize) {
+            assert!(!buf.is_empty());
+            let len_byte = buf[1];
+            let (header_len, value_len) = if len_byte & 0x80 == 0 {
+                (2, len_byte as usize)
+            } else {
+                let n = (len_byte & 0x7f) as usize;
+                let mut val = 0usize;
+                for &b in &buf[2..2 + n] {
+                    val = (val << 8) | (b as usize);
+                }
+                (2 + n, val)
+            };
+            (header_len, header_len + value_len)
+        }
+
+        assert_eq!(der[0], 0x30, "outer CertificateList must be SEQUENCE");
+        let (outer_header_len, _) = read_tlv_span(der);
+        let first_child = &der[outer_header_len..];
+        let (_, child_total_len) = read_tlv_span(first_child);
+        &first_child[..child_total_len]
+    }
+
+    #[rstest]
+    #[case::empty_crl(TEST_CRL_EMPTY_PEM)]
+    #[case::revoked_crl(TEST_CRL_REVOKED_PEM)]
+    fn test_certificate_list_tbs_der_matches_original_slice(#[case] pem_str: &str) {
+        let pem = Pem::from_str(pem_str).unwrap();
+        let raw_der: Vec<u8> = pem.decode().unwrap();
+        let expected_tbs = extract_first_child_tlv(&raw_der);
+
+        // Path 1: FromStr (PEM)
+        let crl_from_str = CertificateList::from_str(pem_str).unwrap();
+        assert_eq!(crl_from_str.tbs_der(), Some(expected_tbs));
+
+        // Path 2: Decoder<Pem, CertificateList>
+        let crl_from_pem: CertificateList = pem.decode().unwrap();
+        assert_eq!(crl_from_pem.tbs_der(), Some(expected_tbs));
+
+        // Path 3: Vec<u8> -> Der -> ASN1Object -> CertificateList
+        let der: Der = raw_der.decode().unwrap();
+        let asn1: ASN1Object = der.decode().unwrap();
+        let crl_from_der: CertificateList = asn1.decode().unwrap();
+        assert_eq!(crl_from_der.tbs_der(), Some(expected_tbs));
+    }
+
+    #[test]
+    fn test_certificate_list_tbs_der_preserves_non_canonical_ber() {
+        let pem = Pem::from_str(TEST_CRL_REVOKED_PEM).unwrap();
+        let raw_der: Vec<u8> = pem.decode().unwrap();
+        let orig_tbs = extract_first_child_tlv(&raw_der);
+
+        let orig_tbs_start = raw_der
+            .windows(orig_tbs.len())
+            .position(|w| w == orig_tbs)
+            .unwrap();
+        let rest_after_tbs = &raw_der[orig_tbs_start + orig_tbs.len()..];
+
+        let tbs_len_byte = orig_tbs[1];
+        let tbs_header_len = if tbs_len_byte & 0x80 == 0 {
+            2
+        } else {
+            2 + (tbs_len_byte & 0x7f) as usize
+        };
+        let tbs_value = &orig_tbs[tbs_header_len..];
+
+        // Re-encode tbsCertList with a non-canonical 3-byte long-form length (0x83 0x00 hi lo)
+        let tbs_value_len = tbs_value.len();
+        assert!(tbs_value_len <= 0xFFFF);
+        let mut non_canonical_tbs = Vec::with_capacity(5 + tbs_value_len);
+        non_canonical_tbs.push(0x30);
+        non_canonical_tbs.push(0x83);
+        non_canonical_tbs.push(0x00);
+        non_canonical_tbs.push((tbs_value_len >> 8) as u8);
+        non_canonical_tbs.push((tbs_value_len & 0xFF) as u8);
+        non_canonical_tbs.extend_from_slice(tbs_value);
+
+        let outer_content_len = non_canonical_tbs.len() + rest_after_tbs.len();
+        let mut ber_crl = Vec::with_capacity(4 + outer_content_len);
+        ber_crl.push(0x30);
+        ber_crl.push(0x82);
+        ber_crl.push((outer_content_len >> 8) as u8);
+        ber_crl.push((outer_content_len & 0xFF) as u8);
+        ber_crl.extend_from_slice(&non_canonical_tbs);
+        ber_crl.extend_from_slice(rest_after_tbs);
+
+        let der: Der = ber_crl.decode().unwrap();
+        let asn1: ASN1Object = der.decode().unwrap();
+        let crl: CertificateList = asn1.decode().unwrap();
+
+        // tbs_der() must preserve the exact non-canonical BER bytes verbatim.
+        assert_eq!(crl.tbs_der(), Some(non_canonical_tbs.as_slice()));
+
+        // Re-encoding TBSCertList produces canonical DER, which differs from the captured bytes.
+        let reencoded_tbs_elem: Element = crl.tbs_cert_list().encode().unwrap();
+        let reencoded_tbs_tlv: tsumiki_der::Tlv = reencoded_tbs_elem.encode().unwrap();
+        let reencoded_tbs_bytes: Vec<u8> = reencoded_tbs_tlv.encode().unwrap();
+        assert_eq!(reencoded_tbs_bytes, orig_tbs);
+        assert_ne!(crl.tbs_der().unwrap(), reencoded_tbs_bytes.as_slice());
+    }
+
+    #[test]
+    fn test_certificate_list_tbs_der_none_for_element_and_serde() {
+        let crl = CertificateList::from_str(TEST_CRL_EMPTY_PEM).unwrap();
+        assert!(crl.tbs_der().is_some());
+
+        // Decoding from an in-memory Element or programmatic ASN1Object has no raw DER bytes,
+        // yet structural PartialEq still considers them equal.
+        let elem: Element = crl.encode().unwrap();
+        let from_elem: CertificateList = elem.decode().unwrap();
+        assert!(from_elem.tbs_der().is_none());
+        assert_eq!(crl, from_elem);
+
+        let from_asn1: CertificateList = ASN1Object::new(vec![elem]).decode().unwrap();
+        assert!(from_asn1.tbs_der().is_none());
+        assert_eq!(crl, from_asn1);
+
+        // Serialization omits tbs_der so JSON/YAML output is unchanged.
+        let json_val = serde_json::to_value(&crl).unwrap();
+        assert!(json_val.get("tbs_der").is_none());
     }
 }

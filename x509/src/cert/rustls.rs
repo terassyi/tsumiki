@@ -271,6 +271,7 @@ sDuylxpp9szuj0bvfcO9JcS+V/5gPK0+5QxawidqE/ERQgBD9yj8ouw4F6BmKg==
         let cert = Certificate::try_from(cert_der).unwrap();
 
         assert_eq!(cert.tbs_certificate().version(), &expected_version);
+        assert!(cert.tbs_der().is_some());
     }
 
     /// Test CertificateDer -> Certificate -> CertificateDer roundtrip

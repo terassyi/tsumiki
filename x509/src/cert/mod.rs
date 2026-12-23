@@ -60,6 +60,7 @@ use serde::{Deserialize, Serialize, ser::SerializeStruct};
 use tsumiki::decoder::{DecodableFrom, Decoder};
 use tsumiki::encoder::{EncodableTo, Encoder};
 use tsumiki_asn1::{ASN1Object, BitString, Element, Integer, ObjectIdentifier};
+use tsumiki_der::Der;
 use tsumiki_pem::{FromPem, Pem};
 use tsumiki_pkix_types::{
     AlgorithmIdentifier, CertificateSerialNumber, Name, OidName, SubjectPublicKeyInfo, Time,
@@ -119,6 +120,8 @@ pub struct Certificate {
     tbs_certificate: TBSCertificate,
     signature_algorithm: AlgorithmIdentifier,
     signature_value: BitString, // BIT STRING
+    #[serde(skip)]
+    tbs_der: Option<Vec<u8>>,
 }
 
 impl Serialize for Certificate {
@@ -167,6 +170,17 @@ impl Certificate {
     /// Get the TBS (To Be Signed) certificate
     pub fn tbs_certificate(&self) -> &TBSCertificate {
         &self.tbs_certificate
+    }
+
+    /// Get the exact original DER-encoded bytes of `tbsCertificate`, if captured
+    /// during parsing.
+    ///
+    /// Signature verification (RFC 5280 §4.1.1.1) hashes these exact original
+    /// bytes rather than a re-encoded representation. Returns `None` when the
+    /// certificate was constructed without raw DER input (for example, decoded
+    /// directly from an in-memory [`Element`] or deserialized via `serde`).
+    pub fn tbs_der(&self) -> Option<&[u8]> {
+        self.tbs_der.as_deref()
     }
 
     /// Get the signature algorithm
@@ -472,7 +486,12 @@ impl Decoder<ASN1Object, Certificate> for ASN1Object {
             });
         }
 
-        elements.first().ok_or(Error::EmptyCertificate)?.decode()
+        let cert: Certificate = elements.first().ok_or(Error::EmptyCertificate)?.decode()?;
+        let tbs_der = self
+            .raw()
+            .and_then(|raw| Der::extract_child_tlv_bytes(raw, 0))
+            .map(<[u8]>::to_vec);
+        Ok(Certificate { tbs_der, ..cert })
     }
 }
 
@@ -520,6 +539,7 @@ impl Decoder<Element, Certificate> for Element {
                     tbs_certificate,
                     signature_algorithm,
                     signature_value,
+                    tbs_der: None,
                 })
             }
             _ => Err(Error::ExpectedSequence(CertificateField::Certificate)),
@@ -580,18 +600,15 @@ impl tsumiki_pem::FromPem for Certificate {
 
         // Decode PEM to DER bytes
         let der_bytes: Vec<u8> = pem.decode()?;
-        let der: tsumiki_der::Der = der_bytes.decode()?;
+        let der: Der = der_bytes.decode()?;
 
         // Decode DER to ASN1Object
-        let asn1_obj = der
+        let asn1_obj: ASN1Object = der
             .decode()
             .map_err(|_| Error::CertificateDerDecodeFailed)?;
 
-        // Get first element
-        let element = asn1_obj.elements().first().ok_or(Error::EmptyCertificate)?;
-
-        // Decode to Certificate
-        element.decode()
+        // Decode to Certificate (preserving captured tbs_der bytes)
+        asn1_obj.decode()
     }
 }
 
@@ -2864,5 +2881,133 @@ sDuylxpp9szuj0bvfcO9JcS+V/5gPK0+5QxawidqE/ERQgBD9yj8ouw4F6BmKg==
         } else {
             panic!("TBSCertificate should encode to Sequence");
         }
+    }
+
+    /// Independent minimal TLV length parser used as test oracle to locate
+    /// the first child TLV (tbsCertificate) directly inside raw DER bytes.
+    fn extract_first_child_tlv(der: &[u8]) -> &[u8] {
+        fn read_tlv_span(buf: &[u8]) -> (usize, usize) {
+            assert!(!buf.is_empty());
+            let len_byte = buf[1];
+            let (header_len, value_len) = if len_byte & 0x80 == 0 {
+                (2, len_byte as usize)
+            } else {
+                let n = (len_byte & 0x7f) as usize;
+                let mut val = 0usize;
+                for &b in &buf[2..2 + n] {
+                    val = (val << 8) | (b as usize);
+                }
+                (2 + n, val)
+            };
+            (header_len, header_len + value_len)
+        }
+
+        assert_eq!(der[0], 0x30, "outer Certificate must be SEQUENCE");
+        let (outer_header_len, _) = read_tlv_span(der);
+        let first_child = &der[outer_header_len..];
+        let (_, child_total_len) = read_tlv_span(first_child);
+        &first_child[..child_total_len]
+    }
+
+    #[rstest]
+    #[case::v1_rsa2048(TEST_CERT_V1)]
+    #[case::v3_ca_rsa4096(TEST_CERT_V3_CA)]
+    #[case::v3_ee_rsa2048(TEST_CERT_V3_EE)]
+    #[case::v3_ecdsa_p256(TEST_CERT_V3_ECDSA_P256)]
+    #[case::v3_ecdsa_p384(TEST_CERT_V3_ECDSA_P384)]
+    fn test_certificate_tbs_der_matches_original_slice(#[case] pem_str: &str) {
+        let pem = Pem::from_str(pem_str).unwrap();
+        let raw_der: Vec<u8> = pem.decode().unwrap();
+        let expected_tbs = extract_first_child_tlv(&raw_der);
+
+        // Path 1: FromStr (PEM)
+        let cert_from_str = Certificate::from_str(pem_str).unwrap();
+        assert_eq!(cert_from_str.tbs_der(), Some(expected_tbs));
+
+        // Path 2: Decoder<Pem, Certificate>
+        let cert_from_pem: Certificate = pem.decode().unwrap();
+        assert_eq!(cert_from_pem.tbs_der(), Some(expected_tbs));
+
+        // Path 3: Vec<u8> -> Der -> ASN1Object -> Certificate
+        let der: Der = raw_der.decode().unwrap();
+        let asn1: ASN1Object = der.decode().unwrap();
+        let cert_from_der: Certificate = asn1.decode().unwrap();
+        assert_eq!(cert_from_der.tbs_der(), Some(expected_tbs));
+    }
+
+    #[test]
+    fn test_certificate_tbs_der_preserves_non_canonical_ber() {
+        let pem = Pem::from_str(TEST_CERT_V1).unwrap();
+        let raw_der: Vec<u8> = pem.decode().unwrap();
+        let orig_tbs = extract_first_child_tlv(&raw_der);
+
+        // Locate original tbs value bytes (skip outer header + tbs header)
+        let orig_tbs_start = raw_der
+            .windows(orig_tbs.len())
+            .position(|w| w == orig_tbs)
+            .unwrap();
+        let rest_after_tbs = &raw_der[orig_tbs_start + orig_tbs.len()..];
+
+        // Extract tbs value bytes (skip tbs tag + length)
+        let tbs_len_byte = orig_tbs[1];
+        let tbs_header_len = if tbs_len_byte & 0x80 == 0 {
+            2
+        } else {
+            2 + (tbs_len_byte & 0x7f) as usize
+        };
+        let tbs_value = &orig_tbs[tbs_header_len..];
+
+        // Re-encode tbsCertificate with a non-canonical 3-byte long-form length (0x83 0x00 hi lo)
+        let tbs_value_len = tbs_value.len();
+        assert!(tbs_value_len <= 0xFFFF);
+        let mut non_canonical_tbs = Vec::with_capacity(5 + tbs_value_len);
+        non_canonical_tbs.push(0x30);
+        non_canonical_tbs.push(0x83);
+        non_canonical_tbs.push(0x00);
+        non_canonical_tbs.push((tbs_value_len >> 8) as u8);
+        non_canonical_tbs.push((tbs_value_len & 0xFF) as u8);
+        non_canonical_tbs.extend_from_slice(tbs_value);
+
+        // Wrap non_canonical_tbs + original signatureAlgorithm + signatureValue in outer SEQUENCE
+        let outer_content_len = non_canonical_tbs.len() + rest_after_tbs.len();
+        let mut ber_cert = Vec::with_capacity(4 + outer_content_len);
+        ber_cert.push(0x30);
+        ber_cert.push(0x82);
+        ber_cert.push((outer_content_len >> 8) as u8);
+        ber_cert.push((outer_content_len & 0xFF) as u8);
+        ber_cert.extend_from_slice(&non_canonical_tbs);
+        ber_cert.extend_from_slice(rest_after_tbs);
+
+        let der: Der = ber_cert.decode().unwrap();
+        let asn1: ASN1Object = der.decode().unwrap();
+        let cert: Certificate = asn1.decode().unwrap();
+
+        // tbs_der() must preserve the exact non-canonical BER bytes verbatim.
+        assert_eq!(cert.tbs_der(), Some(non_canonical_tbs.as_slice()));
+
+        // Re-encoding TBSCertificate produces canonical DER, which differs from the captured bytes.
+        let reencoded_tbs_elem: Element = cert.tbs_certificate().encode().unwrap();
+        let reencoded_tbs_tlv: tsumiki_der::Tlv = reencoded_tbs_elem.encode().unwrap();
+        let reencoded_tbs_bytes: Vec<u8> = reencoded_tbs_tlv.encode().unwrap();
+        assert_eq!(reencoded_tbs_bytes, orig_tbs);
+        assert_ne!(cert.tbs_der().unwrap(), reencoded_tbs_bytes.as_slice());
+    }
+
+    #[test]
+    fn test_certificate_tbs_der_none_for_element_and_serde() {
+        let cert = Certificate::from_str(TEST_CERT_V3_EE).unwrap();
+        assert!(cert.tbs_der().is_some());
+
+        // Decoding from an in-memory Element or programmatic ASN1Object has no raw DER bytes.
+        let elem: Element = cert.encode().unwrap();
+        let from_elem: Certificate = elem.decode().unwrap();
+        assert!(from_elem.tbs_der().is_none());
+
+        let from_asn1: Certificate = ASN1Object::new(vec![elem]).decode().unwrap();
+        assert!(from_asn1.tbs_der().is_none());
+
+        // Serialization omits tbs_der so JSON/YAML output is unchanged.
+        let json_val = serde_json::to_value(&cert).unwrap();
+        assert!(json_val.get("tbs_der").is_none());
     }
 }

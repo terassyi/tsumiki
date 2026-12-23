@@ -46,6 +46,8 @@
 
 #![forbid(unsafe_code)]
 
+use std::sync::Arc;
+
 use error::Error;
 use nom::{IResult, Parser};
 use tsumiki::decoder::{DecodableFrom, Decoder};
@@ -73,15 +75,41 @@ pub mod error;
 /// let der: Der = bytes.decode()?;
 /// # Ok::<(), Box<dyn std::error::Error>>(())
 /// ```
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone)]
 pub struct Der {
     elements: Vec<Tlv>,
+    raw: Option<Arc<[u8]>>,
 }
+
+impl PartialEq for Der {
+    fn eq(&self, other: &Self) -> bool {
+        self.elements == other.elements
+    }
+}
+
+impl Eq for Der {}
 
 impl Der {
     /// Returns a slice of TLV elements in this DER structure.
     pub fn elements(&self) -> &[Tlv] {
         &self.elements
+    }
+
+    /// Returns the exact original DER/BER encoded bytes that this structure
+    /// was parsed from, if available.
+    ///
+    /// Returns `None` for programmatically constructed structures created via
+    /// [`Der::new`].
+    pub fn raw(&self) -> Option<&[u8]> {
+        self.raw.as_deref()
+    }
+
+    /// Returns a shared reference to the original DER/BER encoded bytes,
+    /// enabling zero-copy sharing with downstream workspace crates such as
+    /// `tsumiki-asn1`.
+    #[doc(hidden)]
+    pub fn raw_arc(&self) -> Option<&Arc<[u8]>> {
+        self.raw.as_ref()
     }
 
     /// Creates a new DER structure from a vector of TLV elements.
@@ -95,7 +123,103 @@ impl Der {
     /// let der = Der::new(vec![tlv]);
     /// ```
     pub fn new(elements: Vec<Tlv>) -> Self {
-        Der { elements }
+        Der {
+            elements,
+            raw: None,
+        }
+    }
+
+    fn parse_bytes(slice: &[u8]) -> Result<Der, Error> {
+        let mut tlvs = Vec::new();
+        let mut input = slice;
+        while !input.is_empty() {
+            let (new_input, tlv) = Tlv::parse(input).map_err(|e| match e {
+                nom::Err::Error(e) => Error::Parser(e.code),
+                nom::Err::Incomplete(e) => Error::ParserIncomplete(e),
+                nom::Err::Failure(e) => Error::Parser(e.code),
+            })?;
+            input = new_input;
+            tlvs.push(tlv);
+        }
+        Ok(Der {
+            elements: tlvs,
+            raw: Some(Arc::from(slice)),
+        })
+    }
+
+    /// Extracts the exact original encoded bytes (tag, length, and value) of the
+    /// `index`-th direct child TLV inside a constructed TLV (such as an X.509
+    /// `Certificate` or `CertificateList` outer `SEQUENCE`).
+    ///
+    /// This scans only the outer TLV header and preceding sibling headers without
+    /// recursively parsing child contents or allocating, and preserves non-canonical
+    /// / BER length encodings verbatim.
+    ///
+    /// Returns `None` if `der` is not a valid constructed definite-length TLV,
+    /// contains an unsupported indefinite-length (`0x80`) or reserved (`0xff`)
+    /// length, or has fewer than `index + 1` direct children.
+    ///
+    /// # Example
+    ///
+    /// ```
+    /// use tsumiki_der::Der;
+    ///
+    /// // SEQUENCE { INTEGER 7, INTEGER 8 }
+    /// let bytes = [0x30, 0x06, 0x02, 0x01, 0x07, 0x02, 0x01, 0x08];
+    /// assert_eq!(Der::extract_child_tlv_bytes(&bytes, 0), Some(&[0x02, 0x01, 0x07][..]));
+    /// assert_eq!(Der::extract_child_tlv_bytes(&bytes, 1), Some(&[0x02, 0x01, 0x08][..]));
+    /// assert_eq!(Der::extract_child_tlv_bytes(&bytes, 2), None);
+    /// ```
+    pub fn extract_child_tlv_bytes(der: &[u8], index: usize) -> Option<&[u8]> {
+        let (after_tag, is_constructed) = Self::parse_identifier(der)?;
+        if !is_constructed {
+            return None;
+        }
+        let (after_len, length) = Self::parse_definite_length(after_tag)?;
+        let content = after_len.get(..length)?;
+
+        let (tlv, _) =
+            (0..=index).try_fold((&[][..], content), |(_, cursor), _| Self::split_tlv(cursor))?;
+        Some(tlv)
+    }
+
+    /// Splits one complete definite-length TLV off the front of `input`,
+    /// returning `(tlv_bytes, remaining_bytes)`.
+    fn split_tlv(input: &[u8]) -> Option<(&[u8], &[u8])> {
+        let (after_tag, _) = Self::parse_identifier(input)?;
+        let (after_len, len) = Self::parse_definite_length(after_tag)?;
+        let (_, rest) = after_len.split_at_checked(len)?;
+        let consumed = input.len() - rest.len();
+        Some((input.get(..consumed)?, rest))
+    }
+
+    /// Consumes a complete ASN.1 identifier (both single-octet and high-tag-number
+    /// forms per ITU-T X.690 §8.1.2) and returns `(remaining_bytes, is_constructed)`.
+    ///
+    /// Unlike [`parse_tag`] (which decodes single-octet [`Tag`] values), this
+    /// handles multi-octet high-tag-number identifiers so raw child slicing
+    /// never misinterprets continuation octets as length bytes.
+    fn parse_identifier(input: &[u8]) -> Option<(&[u8], bool)> {
+        let (&first, rest) = input.split_first()?;
+        let is_constructed = first & TAG_CONSTRUCTED != 0;
+        if first & 0x1f != 0x1f {
+            return Some((rest, is_constructed));
+        }
+        // High-tag-number form (X.690 §8.1.2.4): base-128 continuation octets
+        // terminated by an octet with bit 7 cleared. Per §8.1.2.4.2(c), the
+        // first subsequent octet must not be 0x80.
+        if *rest.first()? == 0x80 {
+            return None;
+        }
+        let end = rest.iter().position(|&b| b & 0x80 == 0)?;
+        Some((rest.get(end + 1..)?, is_constructed))
+    }
+
+    /// Parses a definite length per ITU-T X.690 §8.1.3 via [`parse_length`].
+    fn parse_definite_length(input: &[u8]) -> Option<(&[u8], usize)> {
+        let (rest, len) = parse_length(input).ok()?;
+        let len = usize::try_from(len).ok()?;
+        Some((rest, len))
     }
 }
 
@@ -119,18 +243,7 @@ impl Decoder<Vec<u8>, Der> for Vec<u8> {
     type Error = Error;
 
     fn decode(&self) -> Result<Der, Self::Error> {
-        let mut tlvs = Vec::new();
-        let mut input = self.as_slice();
-        while !input.is_empty() {
-            let (new_input, tlv) = Tlv::parse(input).map_err(|e| match e {
-                nom::Err::Error(e) => Error::Parser(e.code),
-                nom::Err::Incomplete(e) => Error::ParserIncomplete(e),
-                nom::Err::Failure(e) => Error::Parser(e.code),
-            })?;
-            input = new_input;
-            tlvs.push(tlv);
-        }
-        Ok(Der { elements: tlvs })
+        Der::parse_bytes(self.as_slice())
     }
 }
 
@@ -140,18 +253,7 @@ impl Decoder<&[u8], Der> for &[u8] {
     type Error = Error;
 
     fn decode(&self) -> Result<Der, Self::Error> {
-        let mut tlvs = Vec::new();
-        let mut input = *self;
-        while !input.is_empty() {
-            let (new_input, tlv) = Tlv::parse(input).map_err(|e| match e {
-                nom::Err::Error(e) => Error::Parser(e.code),
-                nom::Err::Incomplete(e) => Error::ParserIncomplete(e),
-                nom::Err::Failure(e) => Error::Parser(e.code),
-            })?;
-            input = new_input;
-            tlvs.push(tlv);
-        }
-        Ok(Der { elements: tlvs })
+        Der::parse_bytes(self)
     }
 }
 
@@ -543,7 +645,15 @@ pub(crate) fn parse_length(input: &[u8]) -> IResult<&[u8], u64> {
         // Other bits represent bytes length of the length field.
         let length = n & 0x7f;
 
-        // Sanity check: length field should not exceed 8 bytes for u64
+        // Reject BER indefinite-length form (0x80, X.690 §8.1.3.6)
+        if length == 0 {
+            return Err(nom::Err::Failure(nom::error::Error::new(
+                input,
+                nom::error::ErrorKind::Verify,
+            )));
+        }
+
+        // Sanity check: length field should not exceed 8 bytes for u64 (also rejects 0xff)
         if length > 8 {
             return Err(nom::Err::Failure(nom::error::Error::new(
                 input,
@@ -896,5 +1006,115 @@ e8ZYGIc4gvs5McdrVUyYGUs=
             .expect("Failed to decode Vec<u8> to Der");
 
         assert_eq!(original_der, decoded_der);
+    }
+
+    #[test]
+    fn test_der_raw_and_equality() {
+        let bytes: Vec<u8> = vec![0x30, 0x06, 0x02, 0x01, 0x07, 0x02, 0x01, 0x08];
+        let der_vec: Der = bytes.decode().unwrap();
+        let der_slice: Der = bytes.as_slice().decode().unwrap();
+
+        assert_eq!(der_vec.raw(), Some(bytes.as_slice()));
+        assert_eq!(der_slice.raw(), Some(bytes.as_slice()));
+        assert!(der_vec.raw_arc().is_some());
+
+        // Programmatically constructed Der has no raw bytes, but compares equal to parsed Der.
+        let constructed = Der::new(der_vec.elements().to_vec());
+        assert_eq!(constructed.raw(), None);
+        assert!(constructed.raw_arc().is_none());
+        assert_eq!(der_vec, constructed);
+    }
+
+    #[test]
+    fn test_extract_child_tlv_bytes() {
+        // SEQUENCE { INTEGER 7, INTEGER 8, NULL }
+        let bytes = [
+            0x30, 0x08, // outer SEQUENCE
+            0x02, 0x01, 0x07, // child 0
+            0x02, 0x01, 0x08, // child 1
+            0x05, 0x00, // child 2
+        ];
+
+        assert_eq!(Der::extract_child_tlv_bytes(&bytes, 0), Some(&bytes[2..5]));
+        assert_eq!(Der::extract_child_tlv_bytes(&bytes, 1), Some(&bytes[5..8]));
+        assert_eq!(Der::extract_child_tlv_bytes(&bytes, 2), Some(&bytes[8..10]));
+        assert_eq!(Der::extract_child_tlv_bytes(&bytes, 3), None);
+
+        // Non-constructed outer TLV, empty input, and truncated input return None.
+        assert_eq!(Der::extract_child_tlv_bytes(&[0x02, 0x01, 0x2a], 0), None);
+        assert_eq!(Der::extract_child_tlv_bytes(&[], 0), None);
+        assert_eq!(Der::extract_child_tlv_bytes(&[0x30, 0x05, 0x02], 0), None);
+    }
+
+    #[test]
+    fn test_der_raw_and_extract_preserves_non_canonical_ber() {
+        // SEQUENCE with non-canonical long-form length (0x81 0x04) containing
+        // INTEGER 42 with non-canonical long-form length (0x81 0x01).
+        let ber_bytes: Vec<u8> = vec![0x30, 0x81, 0x04, 0x02, 0x81, 0x01, 0x2a];
+        let der: Der = ber_bytes.decode().unwrap();
+
+        assert_eq!(der.raw(), Some(ber_bytes.as_slice()));
+        assert_eq!(
+            Der::extract_child_tlv_bytes(der.raw().unwrap(), 0),
+            Some(&ber_bytes[3..7])
+        );
+
+        // Re-encoding produces canonical DER, different from the original BER bytes.
+        let canonical: Vec<u8> = der.encode().unwrap();
+        assert_eq!(canonical, vec![0x30, 0x03, 0x02, 0x01, 0x2a]);
+        assert_ne!(der.raw().unwrap(), canonical.as_slice());
+    }
+
+    #[test]
+    fn test_extract_child_tlv_bytes_high_tag_number() {
+        // SEQUENCE { [129] IMPLICIT (0x9f 0x81 0x01) = 0x2a, NULL }
+        let bytes = [
+            0x30, 0x07, // outer SEQUENCE
+            0x9f, 0x81, 0x01, 0x01, 0x2a, // child 0: high-tag-number [129]
+            0x05, 0x00, // child 1: NULL
+        ];
+        assert_eq!(Der::extract_child_tlv_bytes(&bytes, 0), Some(&bytes[2..7]));
+        assert_eq!(Der::extract_child_tlv_bytes(&bytes, 1), Some(&bytes[7..9]));
+        assert_eq!(Der::extract_child_tlv_bytes(&bytes, 2), None);
+
+        // Constructed outer TLV with high-tag-number [129] (0xbf 0x81 0x01) { INTEGER 42 }
+        let outer_high_tag = [0xbf, 0x81, 0x01, 0x03, 0x02, 0x01, 0x2a];
+        assert_eq!(
+            Der::extract_child_tlv_bytes(&outer_high_tag, 0),
+            Some(&outer_high_tag[4..7])
+        );
+
+        // Invalid high-tag-number: leading 0x80 continuation byte (X.690 §8.1.2.4.2(c))
+        assert_eq!(
+            Der::extract_child_tlv_bytes(&[0x30, 0x05, 0x9f, 0x80, 0x01, 0x01, 0x2a], 0),
+            None
+        );
+        // Unterminated high-tag-number
+        assert_eq!(
+            Der::extract_child_tlv_bytes(&[0x30, 0x02, 0x9f, 0x81], 0),
+            None
+        );
+    }
+
+    #[test]
+    fn test_extract_child_tlv_bytes_rejects_indefinite_and_reserved_length() {
+        // SEQUENCE { indefinite-length SEQUENCE { INTEGER 7 } EOC }
+        let indef_child = [0x30, 0x07, 0x30, 0x80, 0x02, 0x01, 0x07, 0x00, 0x00];
+        assert_eq!(Der::extract_child_tlv_bytes(&indef_child, 0), None);
+        assert_eq!(Der::extract_child_tlv_bytes(&indef_child, 1), None);
+
+        // Indefinite-length outer SEQUENCE
+        let indef_outer = [0x30, 0x80, 0x02, 0x01, 0x07, 0x00, 0x00];
+        assert_eq!(Der::extract_child_tlv_bytes(&indef_outer, 0), None);
+
+        // Reserved length octet 0xff on outer and child
+        assert_eq!(
+            Der::extract_child_tlv_bytes(&[0x30, 0xff, 0x02, 0x01, 0x07], 0),
+            None
+        );
+        assert_eq!(
+            Der::extract_child_tlv_bytes(&[0x30, 0x03, 0x02, 0xff, 0x07], 0),
+            None
+        );
     }
 }

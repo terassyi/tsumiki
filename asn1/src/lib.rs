@@ -34,7 +34,7 @@
 
 #![forbid(unsafe_code)]
 
-use std::{fmt::Display, ops::Deref, str::FromStr};
+use std::{fmt::Display, ops::Deref, str::FromStr, sync::Arc};
 
 use chrono::NaiveDateTime;
 use error::Error;
@@ -73,6 +73,7 @@ pub mod error;
 #[derive(Debug, Clone)]
 pub struct ASN1Object {
     elements: Vec<Element>,
+    raw: Option<Arc<[u8]>>,
 }
 
 impl ASN1Object {
@@ -81,9 +82,20 @@ impl ASN1Object {
         &self.elements
     }
 
+    /// Returns the exact original DER/BER encoded bytes this object was decoded
+    /// from, if available.
+    ///
+    /// Returns `None` if this object was constructed programmatically via [`ASN1Object::new`].
+    pub fn raw(&self) -> Option<&[u8]> {
+        self.raw.as_deref()
+    }
+
     /// Creates a new ASN1Object from a vector of elements.
     pub fn new(elements: Vec<Element>) -> Self {
-        ASN1Object { elements }
+        ASN1Object {
+            elements,
+            raw: None,
+        }
     }
 }
 
@@ -97,7 +109,10 @@ impl Decoder<Der, ASN1Object> for Der {
             .iter()
             .map(Element::try_from)
             .collect::<Result<Vec<_>, _>>()?;
-        Ok(ASN1Object { elements })
+        Ok(ASN1Object {
+            elements,
+            raw: self.raw_arc().cloned(),
+        })
     }
 }
 
@@ -3095,5 +3110,19 @@ e8ZYGIc4gvs5McdrVUyYGUs=
         let bytes = bmp.to_be_bytes();
         let restored = super::BMPString::from_be_bytes(&bytes).unwrap();
         assert_eq!(restored.to_string(), original);
+    }
+
+    #[test]
+    fn test_asn1_object_preserves_raw_bytes() {
+        // SEQUENCE { INTEGER 42, NULL }
+        let bytes = vec![0x30, 0x05, 0x02, 0x01, 0x2a, 0x05, 0x00];
+        let der: tsumiki_der::Der = bytes.decode().unwrap();
+        let asn1: ASN1Object = der.decode().unwrap();
+
+        assert_eq!(asn1.raw(), Some(bytes.as_slice()));
+
+        // Programmatically constructed ASN1Object has no raw DER bytes.
+        let constructed = ASN1Object::new(asn1.elements().to_vec());
+        assert!(constructed.raw().is_none());
     }
 }
