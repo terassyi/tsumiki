@@ -13,11 +13,16 @@ use tsumiki_x509::cert::CertificateChain;
 use super::verifier::NoVerifier;
 use crate::error::{Error, Result};
 
-fn build_config() -> ClientConfig {
-    ClientConfig::builder()
-        .dangerous()
-        .with_custom_certificate_verifier(Arc::new(NoVerifier))
-        .with_no_client_auth()
+fn build_config() -> Result<ClientConfig> {
+    let config = ClientConfig::builder_with_provider(Arc::new(
+        rustls::crypto::aws_lc_rs::default_provider(),
+    ))
+    .with_safe_default_protocol_versions()
+    .map_err(|e| Error::TlsConnectionFailed(e.to_string()))?
+    .dangerous()
+    .with_custom_certificate_verifier(Arc::new(NoVerifier))
+    .with_no_client_auth();
+    Ok(config)
 }
 
 fn connect_tls(
@@ -61,7 +66,7 @@ fn extract_certificate_chain(
 /// # Returns
 /// The certificate chain presented by the server.
 pub fn fetch_certificate_chain(host: &str, port: u16) -> Result<CertificateChain> {
-    let config = build_config();
+    let config = build_config()?;
     let mut tls_stream = connect_tls(host, port, config)?;
 
     tls_stream
