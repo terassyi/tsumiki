@@ -125,7 +125,7 @@ Run the relevant checks before invoking the Gate 2 pre-completion review (or rig
 ```bash
 just format-check            # cargo fmt -- --check
 just lint                    # cargo clippy --all-targets --all-features -- -D warnings
-just test                    # cargo test --all-features --lib
+just test                    # cargo test --workspace --exclude tsumiki-cli --all-features --tests
 just e2e                     # cargo test --package tsumiki-cli --test '*'
 just test-doc                # RUSTDOCFLAGS="-D warnings" cargo doc --no-deps --all-features && cargo test --all-features --doc
 just check-versions          # rust-script tools/check-versions.rs (run when touching Cargo.toml)
@@ -143,5 +143,5 @@ PR titles are validated by `.github/workflows/pr-title.yml` using Conventional C
 ```
 
 - **Allowed types**: `feat`, `fix`, `docs`, `style`, `refactor`, `perf`, `test`, `build`, `ci`, `chore`, `revert`
-- **Allowed scopes** (optional): `tsumiki`, `pem`, `der`, `asn1`, `pkix-types`, `pkcs`, `x509`, `crl`, `cli`, `deps`
+- **Allowed scopes** (optional): `tsumiki`, `pem`, `der`, `asn1`, `pkix-types`, `pkcs`, `x509`, `crl`, `crypto`, `cli`, `deps`
 - Remember that `release-plz` computes semantic version bumps and changelogs from commit/PR types.
