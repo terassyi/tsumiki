@@ -24,7 +24,7 @@ tsumiki (core traits: Encoder / Decoder)
 | `pem/` | `tsumiki-pem` | PEM parsing/encoding (RFC 7468) |
 | `der/` | `tsumiki-der` | DER TLV parser/encoder using `nom` (ITU-T X.690) |
 | `asn1/` | `tsumiki-asn1` | ASN.1 `Element` / `ASN1Object` representation (ITU-T X.680) |
-| `pkix-types/` | `tsumiki-pkix-types` | Shared PKIX types (`AlgorithmIdentifier`, `Name`, `SubjectPublicKeyInfo`, `Time`, etc.) and future verification trait |
+| `pkix-types/` | `tsumiki-pkix-types` | Pure PKIX data types (`AlgorithmIdentifier`, `Name`, `SubjectPublicKeyInfo`, `Time`, etc.) |
 | `pkcs/` | `tsumiki-pkcs` | PKCS#1 (RFC 8017), PKCS#8 (RFC 5958), PKCS#9 (RFC 2985), SEC1 (RFC 5915), optional `rustls` feature |
 | `x509/` | `tsumiki-x509` | X.509 v1/v2/v3 certificates (`cert`), CRLs (`crl`), shared extensions (`extensions`), optional `rustls` feature |
 | `cli/` | `tsumiki-cli` | `tsumiki` CLI binary (`cert`, `crl`, `der`, `asn1`, `pkcs` inspect + remote TLS fetch) |
@@ -32,9 +32,9 @@ tsumiki (core traits: Encoder / Decoder)
 
 ### Planned Crypto Layer (`docs/crypto_backend.md`)
 
-When implementing M2+ (`tsumiki-crypto`, `tsumiki-crypto-aws-lc-rs`, `tsumiki-crypto-ring`, `tsumiki-crypto-rustcrypto`):
-- **Dependency inversion is strict**: verification traits live in `pkix-types`, `Provider` machinery lives in `tsumiki-crypto`, and concrete crypto implementations live in separate per-backend crates.
-- **`x509` and `pkix-types` MUST NEVER depend on a concrete backend crate** (`aws-lc-rs`, `ring`, or RustCrypto). Callers (apps / `cli`) select and inject a `Provider`.
+When implementing M2+ (`crypto/core/` → `tsumiki-crypto`, `crypto/aws-lc-rs/` → `tsumiki-crypto-aws-lc-rs`, future `crypto/ring/` / `crypto/rustcrypto/`, and unpublished `crypto/conformance/`):
+- **Dependency inversion is strict**: `tsumiki-pkix-types` stays pure data types; verification traits, `CryptoProvider` machinery, errors, and shared matchers live in `tsumiki-crypto` (`crypto/core/`, zero crypto library dependencies); concrete crypto implementations live in separate sibling crates under `crypto/` registered directly in the root workspace `Cargo.toml` (no nested `crypto/Cargo.toml`).
+- **`x509` and `pkix-types` MUST NEVER depend on a concrete backend crate** (`aws-lc-rs`, `ring`, or RustCrypto). Callers (apps / `cli`) select and inject a `CryptoProvider`.
 - **Pure-Rust isolation**: depending only on `tsumiki-crypto-rustcrypto` must never pull C/assembly dependencies into the dependency tree.
 
 ### Key Documentation

@@ -28,8 +28,8 @@ focuses on what comes next and why.
 └─ CLI: `tsumiki {cert, crl, der, asn1, pkcs} inspect`, TLS remote fetch
 
 [Next]
-└─ Milestone: Cryptographic Backend (`tsumiki-crypto`) — design agreed
-    (see docs/crypto_backend.md), not yet implemented
+└─ Milestone: Cryptographic Backend (`tsumiki-crypto`) — design finalized
+    (see docs/crypto_backend.md), tracked in Issues #106–#109
 ```
 
 tsumiki can now **parse, inspect, and emit CRLs** (`tsumiki crl inspect`, the
@@ -81,13 +81,23 @@ verifying a CRL's signature, which depends on the crypto backend milestone.
 
 ### M2. Cryptographic Backend (cross-cutting foundation)
 
-- **Scope**: Introduce a `tsumiki-crypto` abstraction with pluggable backends.
-  Cover RSA, ECDSA (P-256/P-384/P-521), Ed25519 for both signing and
-  verification. The agreed design mirrors rustls: a per-backend-crate split
-  defaulting to `aws-lc-rs`, with `ring` / RustCrypto as alternatives, and
-  verification implemented first. See
+- **Scope**: Introduce `tsumiki-crypto` (`crypto/core/`) as a zero-crypto-dep
+  abstraction crate (`SignatureVerificationAlgorithm`, `CryptoProvider`,
+  errors, OID/parameter matchers) paired with per-backend sibling crates under
+  `crypto/`. M2 delivers signature verification first with the default
+  `tsumiki-crypto-aws-lc-rs` (`crypto/aws-lc-rs/`) backend covering RSA PKCS#1
+  v1.5 (SHA-256/384/512), ECDSA (P-256/P-384/P-521), and Ed25519, plus an
+  unpublished `crypto/conformance/` test suite. Alternative `ring` and
+  RustCrypto backend crates follow separately. See
   [docs/crypto_backend.md](./crypto_backend.md) for the full design.
 - **Crypto required**: This *is* the crypto layer.
+- **Tracking**: GitHub milestone
+  [Cryptographic Backend](https://github.com/terassyi/tsumiki/milestone/2)
+  (Issues
+  [#106](https://github.com/terassyi/tsumiki/issues/106),
+  [#107](https://github.com/terassyi/tsumiki/issues/107),
+  [#108](https://github.com/terassyi/tsumiki/issues/108),
+  [#109](https://github.com/terassyi/tsumiki/issues/109)).
 - **Why next**: Every subsequent milestone that does anything more than parse
   (verification, signing, validation, OCSP responses, CMS, PKCS#12) depends on
   this. Building it as a thin, well-tested skeleton early unblocks parallel
@@ -100,8 +110,9 @@ verifying a CRL's signature, which depends on the crypto backend milestone.
   for M5.
 - **Crypto required**: Yes (depends on M2).
 - **Notes**: Public API on `Certificate` / `CertificateList`, e.g.
-  `cert.verify_signature(&issuer_public_key)`. Algorithm-agnostic by
-  delegating to the crypto backend.
+  `cert.verify_signature(&provider, &issuer_spki)`. Algorithm-agnostic by
+  delegating to `CryptoProvider` (exact `tbs_der()` bytes already shipped in
+  [#104](https://github.com/terassyi/tsumiki/pull/104)).
 
 ### M4. OCSP (RFC 6960)
 
@@ -186,8 +197,9 @@ These topics span multiple milestones and may produce their own follow-up work:
 
 With M1 (CRL Support) shipped, the recommended order is:
 
-1. **M2 Cryptographic Backend** — narrow first cut, just enough to sign and
-   verify a few algorithms. Unblocks several milestones in parallel.
+1. **M2 Cryptographic Backend** — narrow first cut, verify-first skeleton for
+   core algorithms (signing deferred to M6/M7). Unblocks several milestones in
+   parallel.
 2. **M3 Signature Verification** and **M4 OCSP** in parallel. M3 is small
    once M2 exists; M4 reuses the structural learnings from M1.
 3. **M5 Certificate Validation** — synthesizes everything above into the

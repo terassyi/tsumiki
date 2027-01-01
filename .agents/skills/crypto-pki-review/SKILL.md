@@ -83,7 +83,7 @@ Treat all incoming PEM/DER/ASN.1/X.509/CRL/PKCS/OCSP bytes as attacker-controlle
   - Private keys, symmetric keys, passwords, and nonces MUST NOT appear in `Error` messages, logs, or unintended `Display` outputs.
   - Flag any new private key / secret struct that derives `Debug` printing raw secret bytes, or lacks zeroization (`zeroize`) once key generation / signing / PKCS#12 (M6/M7/M9) are introduced.
   - For signing / key generation: require a CSPRNG (never `thread_rng` without crypto guarantees or fixed seeds outside tests), deterministic/RFC 6979 or fresh secure randomness for ECDSA nonces, and constant-time equality for MACs/tags/secrets.
-- **Crypto backend boundary (`docs/crypto_backend.md`)**: Verify `SignatureVerificationAlgorithm` lives in `pkix-types`, `Provider` lives in `tsumiki-crypto`, and backend-specific quirks are not leaked into `x509`.
+- **Crypto backend boundary (`docs/crypto_backend.md`)**: Verify `tsumiki-pkix-types` stays pure data types, `SignatureVerificationAlgorithm` and `CryptoProvider` live in `tsumiki-crypto` (`crypto/core/`), and backend-specific quirks/types are not leaked into `x509` or public backend APIs.
 
 ### 5. Verification, Negative Tests & Interoperability
 - **Mandatory negative tests**: Every new parser, encoder, extension, verifier, or crypto wrapper MUST have tests proving invalid/malicious inputs are **rejected** (bit-flipped signatures, wrong issuer key, mismatched algorithm OIDs, non-canonical DER, truncated buffers, trailing bytes, unknown critical extensions, expired/not-yet-valid timestamps).
