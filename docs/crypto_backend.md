@@ -307,8 +307,9 @@ pub trait SignatureVerifier: Send + Sync + std::fmt::Debug {
 // allow seamless static (&AwsLcProvider) and dynamic (&dyn SignatureVerifier) dispatch.
 ```
 
-Separating `VerifyError::UnsupportedAlgorithm` from hard failures enables safe,
-zero-allocation algebraic composition via `SignatureVerifierExt`:
+Separating `VerifyError::UnsupportedAlgorithm` from hard failures enables safe
+algebraic composition via `SignatureVerifierExt` (constructing the combinator
+wrappers themselves requires no heap allocation):
 
 - **`RejectAll`**: identity element returning `Err(VerifyError::UnsupportedAlgorithm(...))`.
 - **`a.or_else(b)`**: delegates to `b` **only** on `Err(VerifyError::UnsupportedAlgorithm(_))`;
@@ -436,7 +437,7 @@ untouched:
 cert.verify_signature(&tsumiki_crypto_ring::DEFAULT_PROVIDER, &issuer_spki)?;       // ring (future)
 cert.verify_signature(&tsumiki_crypto_rustcrypto::DEFAULT_PROVIDER, &issuer_spki)?; // pure Rust (future)
 
-// Immutable policy restriction + custom HSM/PQC fallback (zero allocation):
+// Immutable policy restriction + custom HSM/PQC fallback (no wrapper allocation):
 use tsumiki_crypto::{SignatureVerifierExt, VerificationAlgorithm, VerificationScheme};
 let verifier = tsumiki_crypto_aws_lc_rs::DEFAULT_PROVIDER
     .restrict(|alg, _| !matches!(alg, VerificationAlgorithm::Known(VerificationScheme::RsaPkcs1(_))))
