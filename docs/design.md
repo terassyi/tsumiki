@@ -353,7 +353,7 @@ This pattern allows testing multiple cases with a single test function, improvin
 
 ## Coding Style
 
-See [CLAUDE.md](../CLAUDE.md) for detailed coding guidelines. Key points:
+See [AGENTS.md](../AGENTS.md) for detailed coding guidelines. Key points:
 
 - **Functional programming style**: Iterators over loops
 - **Immutability**: Avoid `let mut` when possible
