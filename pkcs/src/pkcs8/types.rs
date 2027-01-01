@@ -389,6 +389,215 @@ impl PrivateKeyExt for OneAsymmetricKey {
     }
 }
 
+/// PublicKey - Wrapper around SubjectPublicKeyInfo (X.509)
+///
+/// This is a newtype wrapper around SubjectPublicKeyInfo from pkix_types.
+/// It provides convenient trait implementations and helper methods.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PublicKey(tsumiki_pkix_types::SubjectPublicKeyInfo);
+
+impl PublicKey {
+    /// Create a new PublicKey from SubjectPublicKeyInfo
+    pub fn new(key_info: tsumiki_pkix_types::SubjectPublicKeyInfo) -> Self {
+        PublicKey(key_info)
+    }
+
+    /// Get algorithm OID
+    pub fn algorithm_oid(&self) -> &tsumiki_asn1::ObjectIdentifier {
+        self.0.algorithm().algorithm()
+    }
+
+    /// Get public key size in bits
+    pub fn key_bits(&self) -> usize {
+        self.0.subject_public_key().as_ref().len() * 8
+    }
+
+    /// Get key size in bits (unified API with other key types)
+    pub fn key_size(&self) -> u32 {
+        let alg_oid_str = self.algorithm_oid().to_string();
+        let pubkey_bits = || self.0.subject_public_key().as_ref().len() as u32 * 8;
+
+        match alg_oid_str.as_str() {
+            AlgorithmIdentifier::OID_RSA_ENCRYPTION => pubkey_bits(),
+            AlgorithmIdentifier::OID_EC_PUBLIC_KEY => pubkey_bits(),
+            OID_ED25519 => 256,
+            OID_ED448 => 456,
+            _ => 0,
+        }
+    }
+
+    /// Get EC curve name from parameters (if applicable)
+    pub fn ec_curve_name(&self) -> Result<Option<&'static str>> {
+        // Check if this is an EC key
+        let oid_str = self.algorithm_oid().to_string();
+        if oid_str != AlgorithmIdentifier::OID_EC_PUBLIC_KEY {
+            return Ok(None);
+        }
+
+        Ok(self
+            .0
+            .algorithm()
+            .parameters
+            .as_ref()
+            .and_then(|params| match params {
+                tsumiki_pkix_types::algorithm::AlgorithmParameters::Other(raw) => {
+                    if let Element::ObjectIdentifier(curve_oid) = raw.element() {
+                        NamedCurve::try_from(curve_oid).ok()?.oid_name()
+                    } else {
+                        None
+                    }
+                }
+                _ => None,
+            }))
+    }
+}
+
+// Standard trait implementations
+impl AsRef<tsumiki_pkix_types::SubjectPublicKeyInfo> for PublicKey {
+    fn as_ref(&self) -> &tsumiki_pkix_types::SubjectPublicKeyInfo {
+        &self.0
+    }
+}
+
+impl std::ops::Deref for PublicKey {
+    type Target = tsumiki_pkix_types::SubjectPublicKeyInfo;
+
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+impl std::ops::DerefMut for PublicKey {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.0
+    }
+}
+
+impl From<tsumiki_pkix_types::SubjectPublicKeyInfo> for PublicKey {
+    fn from(key_info: tsumiki_pkix_types::SubjectPublicKeyInfo) -> Self {
+        PublicKey(key_info)
+    }
+}
+
+impl From<PublicKey> for tsumiki_pkix_types::SubjectPublicKeyInfo {
+    fn from(key: PublicKey) -> Self {
+        key.0
+    }
+}
+
+impl OidName for PublicKey {
+    fn oid_name(&self) -> Option<&'static str> {
+        self.0.oid_name()
+    }
+}
+
+impl PublicKeyExt for PublicKey {
+    fn key_size(&self) -> u32 {
+        // Delegate to the existing key_size method
+        PublicKey::key_size(self)
+    }
+
+    fn algorithm(&self) -> KeyAlgorithm {
+        let alg_oid_str = self.algorithm_oid().to_string();
+
+        match alg_oid_str.as_str() {
+            AlgorithmIdentifier::OID_RSA_ENCRYPTION => KeyAlgorithm::Rsa,
+            AlgorithmIdentifier::OID_EC_PUBLIC_KEY => KeyAlgorithm::Ec,
+            OID_ED25519 => KeyAlgorithm::Ed25519,
+            OID_ED448 => KeyAlgorithm::Ed448,
+            _ => KeyAlgorithm::Unknown,
+        }
+    }
+
+    fn public_key_bytes(&self) -> Option<&[u8]> {
+        Some(self.subject_public_key().as_ref())
+    }
+}
+
+impl DecodableFrom<Element> for PublicKey {}
+
+// Decoder implementation for PublicKey from Element
+impl Decoder<Element, PublicKey> for Element {
+    type Error = Error;
+
+    fn decode(&self) -> Result<PublicKey> {
+        // Decode to SubjectPublicKeyInfo
+        let key_info: tsumiki_pkix_types::SubjectPublicKeyInfo = self.decode()?;
+        Ok(PublicKey(key_info))
+    }
+}
+
+impl EncodableTo<PublicKey> for Element {}
+
+// Encoder implementation for PublicKey to Element
+impl Encoder<PublicKey, Element> for PublicKey {
+    type Error = Error;
+
+    fn encode(&self) -> Result<Element> {
+        self.0
+            .encode()
+            .map_err(|_| Error::SubjectPublicKeyInfoEncodingFailed)
+    }
+}
+
+impl DecodableFrom<Pem> for PublicKey {}
+
+// Decoder implementation for PublicKey from Pem
+impl Decoder<Pem, PublicKey> for Pem {
+    type Error = Error;
+
+    fn decode(&self) -> Result<PublicKey> {
+        // Decode PEM to Der
+        let der: Der = Decoder::<Pem, Der>::decode(self)?;
+
+        // Decode Der to ASN1Object
+        let asn1_obj: tsumiki_asn1::ASN1Object = der.decode()?;
+
+        // Decode from the first element of ASN1Object
+        let first = asn1_obj.elements().first().ok_or(Error::EmptyAsn1Object)?;
+        first.decode()
+    }
+}
+
+impl ToPem for PublicKey {
+    type Error = Error;
+
+    fn pem_label(&self) -> tsumiki_pem::Label {
+        Label::PublicKey
+    }
+
+    fn to_pem(&self) -> Result<Pem> {
+        // Encode to Element
+        let element: Element = self.encode()?;
+
+        // Convert Element to ASN1Object and then to Der
+        let asn1_obj = ASN1Object::new(vec![element.clone()]);
+        let der = asn1_obj.encode().map_err(Error::Asn1)?;
+
+        // Encode Der to bytes
+        let der_bytes = der.encode()?;
+
+        // Create PEM from DER bytes
+        Ok(Pem::from_bytes(self.pem_label(), &der_bytes))
+    }
+}
+
+impl ToPem for OneAsymmetricKey {
+    type Error = Error;
+
+    fn pem_label(&self) -> tsumiki_pem::Label {
+        Label::PrivateKey
+    }
+
+    fn to_pem(&self) -> Result<Pem> {
+        let element: Element = self.encode()?;
+        let asn1_obj = ASN1Object::new(vec![element]);
+        let der = asn1_obj.encode().map_err(Error::Asn1)?;
+        let der_bytes = der.encode()?;
+        Ok(Pem::from_bytes(self.pem_label(), &der_bytes))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -753,214 +962,5 @@ AwQF
             .map(|l| l.trim())
             .collect::<Vec<_>>()
             .join("\n")
-    }
-}
-
-/// PublicKey - Wrapper around SubjectPublicKeyInfo (X.509)
-///
-/// This is a newtype wrapper around SubjectPublicKeyInfo from pkix_types.
-/// It provides convenient trait implementations and helper methods.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct PublicKey(tsumiki_pkix_types::SubjectPublicKeyInfo);
-
-impl PublicKey {
-    /// Create a new PublicKey from SubjectPublicKeyInfo
-    pub fn new(key_info: tsumiki_pkix_types::SubjectPublicKeyInfo) -> Self {
-        PublicKey(key_info)
-    }
-
-    /// Get algorithm OID
-    pub fn algorithm_oid(&self) -> &tsumiki_asn1::ObjectIdentifier {
-        self.0.algorithm().algorithm()
-    }
-
-    /// Get public key size in bits
-    pub fn key_bits(&self) -> usize {
-        self.0.subject_public_key().as_ref().len() * 8
-    }
-
-    /// Get key size in bits (unified API with other key types)
-    pub fn key_size(&self) -> u32 {
-        let alg_oid_str = self.algorithm_oid().to_string();
-        let pubkey_bits = || self.0.subject_public_key().as_ref().len() as u32 * 8;
-
-        match alg_oid_str.as_str() {
-            AlgorithmIdentifier::OID_RSA_ENCRYPTION => pubkey_bits(),
-            AlgorithmIdentifier::OID_EC_PUBLIC_KEY => pubkey_bits(),
-            OID_ED25519 => 256,
-            OID_ED448 => 456,
-            _ => 0,
-        }
-    }
-
-    /// Get EC curve name from parameters (if applicable)
-    pub fn ec_curve_name(&self) -> Result<Option<&'static str>> {
-        // Check if this is an EC key
-        let oid_str = self.algorithm_oid().to_string();
-        if oid_str != AlgorithmIdentifier::OID_EC_PUBLIC_KEY {
-            return Ok(None);
-        }
-
-        Ok(self
-            .0
-            .algorithm()
-            .parameters
-            .as_ref()
-            .and_then(|params| match params {
-                tsumiki_pkix_types::algorithm::AlgorithmParameters::Other(raw) => {
-                    if let Element::ObjectIdentifier(curve_oid) = raw.element() {
-                        NamedCurve::try_from(curve_oid).ok()?.oid_name()
-                    } else {
-                        None
-                    }
-                }
-                _ => None,
-            }))
-    }
-}
-
-// Standard trait implementations
-impl AsRef<tsumiki_pkix_types::SubjectPublicKeyInfo> for PublicKey {
-    fn as_ref(&self) -> &tsumiki_pkix_types::SubjectPublicKeyInfo {
-        &self.0
-    }
-}
-
-impl std::ops::Deref for PublicKey {
-    type Target = tsumiki_pkix_types::SubjectPublicKeyInfo;
-
-    fn deref(&self) -> &Self::Target {
-        &self.0
-    }
-}
-
-impl std::ops::DerefMut for PublicKey {
-    fn deref_mut(&mut self) -> &mut Self::Target {
-        &mut self.0
-    }
-}
-
-impl From<tsumiki_pkix_types::SubjectPublicKeyInfo> for PublicKey {
-    fn from(key_info: tsumiki_pkix_types::SubjectPublicKeyInfo) -> Self {
-        PublicKey(key_info)
-    }
-}
-
-impl From<PublicKey> for tsumiki_pkix_types::SubjectPublicKeyInfo {
-    fn from(key: PublicKey) -> Self {
-        key.0
-    }
-}
-
-impl OidName for PublicKey {
-    fn oid_name(&self) -> Option<&'static str> {
-        self.0.oid_name()
-    }
-}
-
-impl PublicKeyExt for PublicKey {
-    fn key_size(&self) -> u32 {
-        // Delegate to the existing key_size method
-        PublicKey::key_size(self)
-    }
-
-    fn algorithm(&self) -> KeyAlgorithm {
-        let alg_oid_str = self.algorithm_oid().to_string();
-
-        match alg_oid_str.as_str() {
-            AlgorithmIdentifier::OID_RSA_ENCRYPTION => KeyAlgorithm::Rsa,
-            AlgorithmIdentifier::OID_EC_PUBLIC_KEY => KeyAlgorithm::Ec,
-            OID_ED25519 => KeyAlgorithm::Ed25519,
-            OID_ED448 => KeyAlgorithm::Ed448,
-            _ => KeyAlgorithm::Unknown,
-        }
-    }
-
-    fn public_key_bytes(&self) -> Option<&[u8]> {
-        Some(self.subject_public_key().as_ref())
-    }
-}
-
-impl DecodableFrom<Element> for PublicKey {}
-
-// Decoder implementation for PublicKey from Element
-impl Decoder<Element, PublicKey> for Element {
-    type Error = Error;
-
-    fn decode(&self) -> Result<PublicKey> {
-        // Decode to SubjectPublicKeyInfo
-        let key_info: tsumiki_pkix_types::SubjectPublicKeyInfo = self.decode()?;
-        Ok(PublicKey(key_info))
-    }
-}
-
-impl EncodableTo<PublicKey> for Element {}
-
-// Encoder implementation for PublicKey to Element
-impl Encoder<PublicKey, Element> for PublicKey {
-    type Error = Error;
-
-    fn encode(&self) -> Result<Element> {
-        self.0
-            .encode()
-            .map_err(|_| Error::SubjectPublicKeyInfoEncodingFailed)
-    }
-}
-
-impl DecodableFrom<Pem> for PublicKey {}
-
-// Decoder implementation for PublicKey from Pem
-impl Decoder<Pem, PublicKey> for Pem {
-    type Error = Error;
-
-    fn decode(&self) -> Result<PublicKey> {
-        // Decode PEM to Der
-        let der: Der = Decoder::<Pem, Der>::decode(self)?;
-
-        // Decode Der to ASN1Object
-        let asn1_obj: tsumiki_asn1::ASN1Object = der.decode()?;
-
-        // Decode from the first element of ASN1Object
-        let first = asn1_obj.elements().first().ok_or(Error::EmptyAsn1Object)?;
-        first.decode()
-    }
-}
-
-impl ToPem for PublicKey {
-    type Error = Error;
-
-    fn pem_label(&self) -> tsumiki_pem::Label {
-        Label::PublicKey
-    }
-
-    fn to_pem(&self) -> Result<Pem> {
-        // Encode to Element
-        let element: Element = self.encode()?;
-
-        // Convert Element to ASN1Object and then to Der
-        let asn1_obj = ASN1Object::new(vec![element.clone()]);
-        let der = asn1_obj.encode().map_err(Error::Asn1)?;
-
-        // Encode Der to bytes
-        let der_bytes = der.encode()?;
-
-        // Create PEM from DER bytes
-        Ok(Pem::from_bytes(self.pem_label(), &der_bytes))
-    }
-}
-
-impl ToPem for OneAsymmetricKey {
-    type Error = Error;
-
-    fn pem_label(&self) -> tsumiki_pem::Label {
-        Label::PrivateKey
-    }
-
-    fn to_pem(&self) -> Result<Pem> {
-        let element: Element = self.encode()?;
-        let asn1_obj = ASN1Object::new(vec![element]);
-        let der = asn1_obj.encode().map_err(Error::Asn1)?;
-        let der_bytes = der.encode()?;
-        Ok(Pem::from_bytes(self.pem_label(), &der_bytes))
     }
 }

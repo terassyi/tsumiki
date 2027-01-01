@@ -247,10 +247,14 @@ async fn main() -> io::Result<()> {
     let client_verifier = Arc::new(TsumikiClientCertVerifier::new(ca_cert));
 
     // Build rustls ServerConfig with client authentication
-    let config = rustls::ServerConfig::builder()
-        .with_client_cert_verifier(client_verifier)
-        .with_single_cert(vec![cert], key)
-        .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
+    let config = rustls::ServerConfig::builder_with_provider(Arc::new(
+        rustls::crypto::aws_lc_rs::default_provider(),
+    ))
+    .with_safe_default_protocol_versions()
+    .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?
+    .with_client_cert_verifier(client_verifier)
+    .with_single_cert(vec![cert], key)
+    .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
 
     let acceptor = TlsAcceptor::from(Arc::new(config));
 

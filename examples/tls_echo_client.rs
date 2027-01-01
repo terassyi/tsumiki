@@ -249,11 +249,15 @@ async fn main() -> io::Result<()> {
     let verifier = Arc::new(TsumikiCertVerifier::new(ca_cert));
 
     // Build rustls ClientConfig with custom verifier and client auth
-    let config = rustls::ClientConfig::builder()
-        .dangerous()
-        .with_custom_certificate_verifier(verifier)
-        .with_client_auth_cert(vec![client_cert], client_key)
-        .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
+    let config = rustls::ClientConfig::builder_with_provider(Arc::new(
+        rustls::crypto::aws_lc_rs::default_provider(),
+    ))
+    .with_safe_default_protocol_versions()
+    .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?
+    .dangerous()
+    .with_custom_certificate_verifier(verifier)
+    .with_client_auth_cert(vec![client_cert], client_key)
+    .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
 
     let connector = TlsConnector::from(Arc::new(config));
 
