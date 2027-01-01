@@ -274,12 +274,12 @@ pub struct VerificationInput<'a> {
 
 ```rust
 // in tsumiki-crypto
-#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 #[non_exhaustive]
 pub enum VerifyError {
     /// Verifier does not handle this algorithm (eligible for `or_else` fallback).
-    #[error("unsupported algorithm: {0}")]
-    UnsupportedAlgorithm(Box<UnsupportedAlgorithm>),
+    #[error("unsupported algorithm")]
+    UnsupportedAlgorithm,
     /// RFC parameter violation (short-circuit; never fall back).
     #[error("invalid algorithm parameters")]
     InvalidParameters,
@@ -307,12 +307,11 @@ pub trait SignatureVerifier: Send + Sync + std::fmt::Debug {
 // allow seamless static (&AwsLcProvider) and dynamic (&dyn SignatureVerifier) dispatch.
 ```
 
-Separating `VerifyError::UnsupportedAlgorithm` from hard failures enables safe
-algebraic composition via `SignatureVerifierExt` (constructing the combinator
-wrappers themselves requires no heap allocation):
+Separating `VerifyError::UnsupportedAlgorithm` from hard failures enables safe,
+zero-allocation algebraic composition and fallback via `SignatureVerifierExt`:
 
-- **`RejectAll`**: identity element returning `Err(VerifyError::UnsupportedAlgorithm(...))`.
-- **`a.or_else(b)`**: delegates to `b` **only** on `Err(VerifyError::UnsupportedAlgorithm(_))`;
+- **`RejectAll`**: identity element returning `Err(VerifyError::UnsupportedAlgorithm)`.
+- **`a.or_else(b)`**: delegates to `b` **only** on `Err(VerifyError::UnsupportedAlgorithm)`;
   short-circuits immediately on `InvalidSignature`, `InvalidPublicKey`,
   `InvalidParameters`, and `DisallowedByPolicy` to prevent cross-backend
   differential bypasses.
@@ -328,9 +327,12 @@ mathematically invalid keys detected only inside the underlying crypto
 primitive (e.g., off-curve EC points where `aws-lc-rs` returns a single opaque
 error) MAY return either `InvalidPublicKey` or `InvalidSignature` — both are
 hard non-fallback errors under `or_else`.
-`UnsupportedAlgorithm` is boxed to keep `size_of::<VerifyError>()` compact
-while retaining full diagnostic context (scheme name or both
-`AlgorithmIdentifier`s).
+Keeping `VerifyError` a `Copy` unit-variant enum avoids allocating and cloning
+`AlgorithmIdentifier` on normal `or_else` fallback paths (where the primary
+verifier's `UnsupportedAlgorithm` is immediately discarded); callers at the
+final boundary (such as `tsumiki-x509::Error`) already hold both
+`AlgorithmIdentifier`s and attach rich diagnostic context only when all
+fallbacks are exhausted.
 
 rustls's `SignatureScheme` → algorithm mapping is a TLS-negotiation concern and
 is intentionally **not** modeled here; a certificate/CRL toolkit only needs
@@ -437,7 +439,7 @@ untouched:
 cert.verify_signature(&tsumiki_crypto_ring::DEFAULT_PROVIDER, &issuer_spki)?;       // ring (future)
 cert.verify_signature(&tsumiki_crypto_rustcrypto::DEFAULT_PROVIDER, &issuer_spki)?; // pure Rust (future)
 
-// Immutable policy restriction + custom HSM/PQC fallback (no wrapper allocation):
+// Immutable policy restriction + custom HSM/PQC fallback (zero-allocation fallback):
 use tsumiki_crypto::{SignatureVerifierExt, VerificationAlgorithm, VerificationScheme};
 let verifier = tsumiki_crypto_aws_lc_rs::DEFAULT_PROVIDER
     .restrict(|alg, _| !matches!(alg, VerificationAlgorithm::Known(VerificationScheme::RsaPkcs1(_))))
