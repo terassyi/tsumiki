@@ -32,13 +32,13 @@ format-check:
 # Run all checks (format, lint, test)
 check: format-check lint test
 
-# Run unit tests (all crates, excludes cli/tests e2e)
+# Run unit and integration tests (all crates except tsumiki-cli; cli e2e runs in `just e2e`)
 test package='':
-    {{ if package == '' { 'cargo test --all-features --lib' } else { 'cargo test --all-features --package ' + package + ' --lib' } }}
+    {{ if package == '' { 'cargo test --workspace --exclude tsumiki-cli --all-features --tests' } else { 'cargo test --all-features --package ' + package + ' --tests' } }}
 
-# Run unit tests with verbose output
+# Run unit and integration tests with verbose output
 testv package='':
-    {{ if package == '' { 'cargo test --all-features --lib -- --nocapture' } else { 'cargo test --all-features --package ' + package + ' --lib -- --nocapture' } }}
+    {{ if package == '' { 'cargo test --workspace --exclude tsumiki-cli --all-features --tests -- --nocapture' } else { 'cargo test --all-features --package ' + package + ' --tests -- --nocapture' } }}
 
 # Run a specific test in a package
 test-name package name:

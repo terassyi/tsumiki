@@ -33,6 +33,7 @@ jobs:
             pkcs
             x509
             crl
+            crypto
             cli
             deps
           requireScope: false

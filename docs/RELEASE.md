@@ -88,7 +88,7 @@ Examples:
 
 Valid types: `feat`, `fix`, `docs`, `style`, `refactor`, `perf`, `test`, `build`, `ci`, `chore`, `revert`
 
-Valid scopes: `tsumiki`, `pem`, `der`, `asn1`, `pkix-types`, `x509`, `pkcs`, `cli`
+Valid scopes: `tsumiki`, `pem`, `der`, `asn1`, `pkix-types`, `pkcs`, `x509`, `crl`, `crypto`, `cli`, `deps`
 
 ## Package Configuration
 
