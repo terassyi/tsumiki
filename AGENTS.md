@@ -33,8 +33,8 @@ tsumiki (core traits: Encoder / Decoder)
 ### Planned Crypto Layer (`docs/crypto_backend.md`)
 
 When implementing M2+ (`crypto/core/` → `tsumiki-crypto`, `crypto/aws-lc-rs/` → `tsumiki-crypto-aws-lc-rs`, future `crypto/ring/` / `crypto/rustcrypto/`, and unpublished `crypto/conformance/`):
-- **Dependency inversion is strict**: `tsumiki-pkix-types` stays pure data types; verification traits, `CryptoProvider` machinery, errors, and shared matchers live in `tsumiki-crypto` (`crypto/core/`, zero crypto library dependencies); concrete crypto implementations live in separate sibling crates under `crypto/` registered directly in the root workspace `Cargo.toml` (no nested `crypto/Cargo.toml`).
-- **`x509` and `pkix-types` MUST NEVER depend on a concrete backend crate** (`aws-lc-rs`, `ring`, or RustCrypto). Callers (apps / `cli`) select and inject a `CryptoProvider`.
+- **Dependency inversion is strict**: `tsumiki-pkix-types` stays pure data types; `VerificationScheme` / `VerificationAlgorithm` (Open-Closed ADT), validated `VerificationInput` newtypes, `VerifyError`, `SignatureVerifier` capability trait, and algebraic combinators (`or_else`, `restrict`, `RejectAll`) live in `tsumiki-crypto` (`crypto/core/`, zero crypto library dependencies); concrete crypto implementations live in separate sibling crates under `crypto/` registered directly in the root workspace `Cargo.toml` (no nested `crypto/Cargo.toml`).
+- **`x509` and `pkix-types` MUST NEVER depend on a concrete backend crate** (`aws-lc-rs`, `ring`, or RustCrypto). `x509` accepts `<V: SignatureVerifier + ?Sized>` (and stateful M5 types erase to `Arc<dyn SignatureVerifier>`); callers (apps / `cli`) select and inject a backend provider (e.g., `&tsumiki_crypto_aws_lc_rs::DEFAULT_PROVIDER`).
 - **Pure-Rust isolation**: depending only on `tsumiki-crypto-rustcrypto` must never pull C/assembly dependencies into the dependency tree.
 
 ### Key Documentation

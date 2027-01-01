@@ -82,14 +82,17 @@ verifying a CRL's signature, which depends on the crypto backend milestone.
 ### M2. Cryptographic Backend (cross-cutting foundation)
 
 - **Scope**: Introduce `tsumiki-crypto` (`crypto/core/`) as a zero-crypto-dep
-  abstraction crate (`SignatureVerificationAlgorithm`, `CryptoProvider`,
-  errors, OID/parameter matchers) paired with per-backend sibling crates under
+  abstraction crate (`VerificationScheme` / `VerificationAlgorithm` Open-Closed
+  ADT, validated `VerificationInput` newtypes, `VerifyError`,
+  `SignatureVerifier` capability trait, and algebraic combinators `or_else` /
+  `restrict` / `RejectAll`) paired with per-backend sibling crates under
   `crypto/`. M2 delivers signature verification first with the default
-  `tsumiki-crypto-aws-lc-rs` (`crypto/aws-lc-rs/`) backend covering RSA PKCS#1
-  v1.5 (SHA-256/384/512), ECDSA (P-256/P-384/P-521), and Ed25519, plus an
-  unpublished `crypto/conformance/` test suite. Alternative `ring` and
-  RustCrypto backend crates follow separately. See
-  [docs/crypto_backend.md](./crypto_backend.md) for the full design.
+  `tsumiki-crypto-aws-lc-rs` (`crypto/aws-lc-rs/`, `AwsLcProvider` /
+  `const DEFAULT_PROVIDER`) backend covering RSA PKCS#1 v1.5 (SHA-256/384/512),
+  ECDSA (P-256/P-384/P-521), and Ed25519, plus an unpublished
+  `crypto/conformance/` test suite. Alternative `ring` and RustCrypto backend
+  crates follow separately. See [docs/crypto_backend.md](./crypto_backend.md)
+  for the full design.
 - **Crypto required**: This *is* the crypto layer.
 - **Tracking**: GitHub milestone
   [Cryptographic Backend](https://github.com/terassyi/tsumiki/milestone/2)
@@ -110,8 +113,9 @@ verifying a CRL's signature, which depends on the crypto backend milestone.
   for M5.
 - **Crypto required**: Yes (depends on M2).
 - **Notes**: Public API on `Certificate` / `CertificateList`, e.g.
-  `cert.verify_signature(&provider, &issuer_spki)`. Algorithm-agnostic by
-  delegating to `CryptoProvider` (exact `tbs_der()` bytes already shipped in
+  `cert.verify_signature(&DEFAULT_PROVIDER, &issuer_spki)` accepting any
+  `V: SignatureVerifier + ?Sized` and returning a lightweight
+  `VerifiedSignature` witness (exact `tbs_der()` bytes already shipped in
   [#104](https://github.com/terassyi/tsumiki/pull/104)).
 
 ### M4. OCSP (RFC 6960)
