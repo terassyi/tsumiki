@@ -12,5 +12,5 @@ pub mod types;
 
 pub use encrypted::EncryptedPrivateKeyInfo;
 pub use error::{Error, Result};
-pub(crate) use types::{OID_ED448, OID_ED25519};
+pub(crate) use types::OID_ED448;
 pub use types::{OneAsymmetricKey, OneAsymmetricKeyAttributes, PrivateKeyInfo, PublicKey, Version};

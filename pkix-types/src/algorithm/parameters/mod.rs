@@ -12,7 +12,7 @@ pub mod ec;
 pub mod error;
 
 pub use dsa::DsaParameters;
-pub use ec::EcParameters;
+pub use ec::{EcParameters, NamedCurve};
 pub use error::{Error, Result};
 
 /// Trait for algorithm-specific parameters.

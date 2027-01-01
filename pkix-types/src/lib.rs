@@ -10,10 +10,12 @@
 //! - [RFC 5280](https://datatracker.ietf.org/doc/html/rfc5280) - X.509 Certificate and CRL Profile
 //! - [RFC 3279](https://datatracker.ietf.org/doc/html/rfc3279) - Algorithm identifiers
 //! - [RFC 5480](https://datatracker.ietf.org/doc/html/rfc5480) - Elliptic Curve algorithms
+//! - [RFC 8410](https://datatracker.ietf.org/doc/html/rfc8410) - Ed25519 / Ed448 / X25519 / X448 algorithm identifiers
 //!
 //! ## Key Types
 //!
 //! - `AlgorithmIdentifier` - Algorithm OID with optional parameters
+//! - `NamedCurve` - Well-known elliptic curve identifiers (RFC 5480)
 //! - `Name` - X.500 distinguished name (e.g., "CN=example.com, O=Example Org")
 //! - `SubjectPublicKeyInfo` - Public key with algorithm information
 //! - `CertificateSerialNumber` - Certificate serial number
@@ -25,7 +27,7 @@
 //! use tsumiki_asn1::{Element, ObjectIdentifier};
 //! use tsumiki::decoder::Decoder;
 //! use tsumiki::encoder::Encoder;
-//! use tsumiki_pkix_types::AlgorithmIdentifier;
+//! use tsumiki_pkix_types::{AlgorithmIdentifier, NamedCurve};
 //!
 //! // Create AlgorithmIdentifier for RSA
 //! let oid = ObjectIdentifier::from_str("1.2.840.113549.1.1.1")?; // rsaEncryption
@@ -34,6 +36,9 @@
 //! // Encode and decode
 //! let element: Element = alg.encode()?;
 //! let decoded: AlgorithmIdentifier = element.decode()?;
+//!
+//! // NamedCurve is re-exported at the crate root
+//! assert_eq!(NamedCurve::Secp256r1.oid_str(), "1.2.840.10045.3.1.7");
 //! # Ok::<(), Box<dyn std::error::Error>>(())
 //! ```
 
@@ -54,7 +59,9 @@ pub mod time;
 
 pub use algorithm::{
     AlgorithmIdentifier, AlgorithmParameters,
-    parameters::{AlgorithmParameter, DsaParameters, EcParameters, RawAlgorithmParameter},
+    parameters::{
+        AlgorithmParameter, DsaParameters, EcParameters, NamedCurve, RawAlgorithmParameter,
+    },
 };
 pub use directory_string::DirectoryString;
 pub use error::{Error, Result};
