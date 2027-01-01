@@ -87,6 +87,13 @@ Run **both** reviewers in parallel on the actual `git diff` and surrounding code
 4. **Report transparently to the user**:
    - Summarize the verdicts of both reviewers, key findings addressed, and any remaining `Minor`/`Nit` or deferred items (written in the user's conversation language).
 
+### Responding to Review Feedback (`.agents/skills/review-response/SKILL.md`)
+
+When handling findings from any reviewer (Gate 1/2 subagents, GitHub Copilot, or human PR reviews), follow `.agents/skills/review-response/SKILL.md`:
+- **Never comply blindly**: verify every claim against primary sources (code, RFCs, tests) and **push back** with evidence when a premise is wrong or harms a stronger invariant.
+- **Elevate symptoms into root design improvements** before applying superficial wording/workaround patches, while checking second-order effects (security, type safety, crate boundaries) and guarding PR scope (`<= ~400` lines).
+- Explicitly classify each item as `Elevate`, `Accept`, `Pushback`, `Defer`, or `Clarify` and report the rationale transparently.
+
 ---
 
 ## 3. Engineering & Coding Standards
