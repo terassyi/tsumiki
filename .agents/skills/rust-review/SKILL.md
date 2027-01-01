@@ -50,17 +50,18 @@ Determine which mode applies from the caller's prompt:
   - Push back on unnecessary or unmaintained third-party crates when `std` or existing workspace deps suffice.
 
 ### 3. Public API Ergonomics, Type Safety & SemVer
-- **Strong typing**: Prefer domain newtypes/enums over raw `String`, `Vec<u8>`, or magic integers where invariants exist.
+- **Parse, Don't Validate & strong typing**: Flag adjacent raw `&[u8]` / `String` / primitive parameters where roles can be swapped or invariants (e.g., `BitString::unused_bits() == 0`, exact TBS DER) can be forgotten. Prefer zero-cost domain newtypes with validating constructors, ADTs (or Open-Closed ADTs) that make illegal combinations unrepresentable, and lightweight opaque witnesses (e.g., `VerifiedSignature`) where downstream invariants depend on prior checks.
+- **Capability separation & generic hygiene**: Verify orthogonal capability traits (`SignatureVerifier` vs `SecureRandom` / `KeyGenerator<Spec>` / `Signer`), `<T: Trait + ?Sized>` with outlined non-generic preparation at stateless boundaries, no type parameters on runtime-heterogeneous domain values (`Certificate`), and `Arc<dyn Trait>` erasure in stateful structs to prevent generic proliferation.
 - **Consistent tsumiki traits**:
   - Follow `tsumiki::decoder::Decoder` / `DecodableFrom` and `tsumiki::encoder::Encoder` / `EncodableTo` conventions.
   - Implement standard traits (`From`, `TryFrom`, `Display`, `PartialEq`, `Eq`, `Clone`, `Debug`) cleanly and consistently.
-  - Add `#[must_use]` on pure getters, builders, and verification/validation helpers where ignoring the return value is a bug.
+  - Add `#[must_use]` on pure getters, builders, and verification/validation helpers where ignoring the return value is a bug (avoid `#[must_use]` on lightweight witness types already wrapped in `Result` if callers legitimately discard them via `?`).
 - **Extensibility & SemVer**:
   - Check for `#[non_exhaustive]` on public enums and `Error` types likely to grow (e.g., algorithms, extensions, validation errors).
   - Flag unintended breaking changes to public signatures, module paths (e.g., `tsumiki_x509::{cert, crl, extensions, error}`), or `serde` JSON/YAML schema.
   - Check `rustls-pki-types` interop (`TryFrom`/`From` behind `#[cfg(feature = "rustls")]`) for ergonomic, lossless conversions and `'static` vs borrowed lifetime hygiene.
-- **Error design (`thiserror` 2.0)**:
-  - Error variants should carry structured context (not opaque `String` when a typed field/enum fits), propagate cleanly with `#[from]` / `?`, and avoid conflating distinct failure modes (e.g., parse error vs unsupported algorithm vs invalid signature).
+- **Error design & error algebra (`thiserror` 2.0)**:
+  - Error variants should carry structured context (not opaque `String` when a typed field/enum fits), propagate cleanly with `#[from]` / `?`, and strictly separate recoverable "unsupported" outcomes (eligible for `or_else` fallback) from hard failures (`InvalidParameters`, `InvalidPublicKey`, `InvalidSignature`, `DisallowedByPolicy`) that MUST short-circuit.
 
 ### 4. Idiomatic Rust & Performance
 - **Functional & immutable style**: Prefer iterators/combinators and pattern matching over imperative loops with scattered `let mut` state when equally readable.
