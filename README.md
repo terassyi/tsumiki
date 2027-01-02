@@ -33,8 +33,8 @@ Tsumiki implements the following RFCs:
 - [RFC 5915](https://datatracker.ietf.org/doc/html/rfc5915) - SEC1: Elliptic Curve Private Key Structure
 - [RFC 5480](https://datatracker.ietf.org/doc/html/rfc5480) - Elliptic Curve Cryptography
 - [RFC 3279](https://datatracker.ietf.org/doc/html/rfc3279) - DSA, RSA, DH Algorithm Identifiers
-- [RFC 4055](https://datatracker.ietf.org/doc/html/rfc4055) - Additional Algorithms and Identifiers for RSA Cryptography (SHA-2)
-- [RFC 5758](https://datatracker.ietf.org/doc/html/rfc5758) - Internet X.509 Public Key Infrastructure: Additional Algorithms and Identifiers for DSA and ECDSA
+- [RFC 4055](https://datatracker.ietf.org/doc/html/rfc4055) - Additional Algorithms and Identifiers for RSA Cryptography (`sha256/384/512WithRSAEncryption` PKCS#1 v1.5 subset)
+- [RFC 5758](https://datatracker.ietf.org/doc/html/rfc5758) - Internet X.509 Public Key Infrastructure: Additional Algorithms and Identifiers (`ecdsa-with-SHA256/384/512` subset)
 - [RFC 8032](https://datatracker.ietf.org/doc/html/rfc8032) / [RFC 8410](https://datatracker.ietf.org/doc/html/rfc8410) - Edwards-Curve Digital Signature Algorithm (Ed25519)
 
 ## Features
@@ -88,10 +88,10 @@ Tsumiki implements the following RFCs:
 tsumiki (core traits: Encoder / Decoder)
    |
   pem --> der --> asn1 --> pkix-types --> x509 --> cli
-                     \         |                  /
-                      --> pkcs ----------------->+
-                               |
-                               +--> tsumiki-crypto --> tsumiki-crypto-aws-lc-rs
+                                |                  ^
+                                +--> pkcs ---------+
+                                |
+                                +--> tsumiki-crypto --> tsumiki-crypto-aws-lc-rs
 ```
 
 | Crate | Description | crates.io | docs.rs |

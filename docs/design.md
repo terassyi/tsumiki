@@ -9,10 +9,10 @@ tsumiki (core traits)
    |
    v
   pem --> der --> asn1 --> pkix-types --> x509 --> cli
-                     \         |                  /
-                      --> pkcs ----------------->+
-                               |
-                               +--> tsumiki-crypto --> tsumiki-crypto-aws-lc-rs
+                                |                  ^
+                                +--> pkcs ---------+
+                                |
+                                +--> tsumiki-crypto --> tsumiki-crypto-aws-lc-rs
 ```
 
 ### Dependency Flow
@@ -184,7 +184,7 @@ Pluggable signature verification layer split across sibling crates under `crypto
 - **`tsumiki-crypto`** (`crypto/core/`): Zero cryptographic library dependencies. Defines the parse-once Open-Closed algorithm ADT (`VerificationScheme` / `VerificationAlgorithm::parse`), validated zero-cost borrowed input newtypes (`SubjectPublicKeyBytes`, `TbsBytes`, `SignatureBytes`, `VerificationInput`), the `Copy` error algebra (`VerifyError`), and the object-safe `SignatureVerifier` capability trait.
 - **`tsumiki-crypto-aws-lc-rs`** (`crypto/aws-lc-rs/`): Default `aws-lc-rs` backend exposing `AwsLcProvider` and `const DEFAULT_PROVIDER` for RSA PKCS#1 v1.5 (SHA-256/384/512), ECDSA (P-256 + SHA-256, P-384 + SHA-384, P-521 + SHA-512), and Ed25519, without exposing underlying `aws-lc-rs` types in its public API.
 
-Higher-level crates (`tsumiki-x509`) never depend on a concrete backend crate; callers inject a `SignatureVerifier` at the application/CLI boundary. See [crypto_backend.md](./crypto_backend.md) for the full design and cross-backend contract.
+In M2, callers invoke `VerificationAlgorithm::parse` and `SignatureVerifier::verify` directly with `SubjectPublicKeyInfo` and TBS/signature bytes. Planned M3 integration wires `SignatureVerifier` into `tsumiki-x509` (which will depend only on `tsumiki-crypto`, never on a concrete backend crate, with applications and the CLI injecting a provider at the boundary). See [crypto_backend.md](./crypto_backend.md) for the full design and cross-backend contract.
 
 ### tsumiki-x509
 

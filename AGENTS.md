@@ -14,10 +14,10 @@ Workspace toolchain: **Rust 2024 edition**, MSRV **`1.94.1`** (`rust-toolchain.t
 tsumiki (core traits: Encoder / Decoder)
    |
   pem --> der --> asn1 --> pkix-types --> x509 --> cli
-                     \         |                  /
-                      --> pkcs ----------------->+
-                               |
-                               +--> tsumiki-crypto --> tsumiki-crypto-aws-lc-rs
+                                |                  ^
+                                +--> pkcs ---------+
+                                |
+                                +--> tsumiki-crypto --> tsumiki-crypto-aws-lc-rs
 ```
 
 | Directory | Crate | Responsibility |

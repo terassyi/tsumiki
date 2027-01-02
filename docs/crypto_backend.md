@@ -90,8 +90,11 @@ B"). Dashed edges denote planned M3+ / Backend #2+ integrations.
 
 ```mermaid
 graph TD
-    app["application / CLI"] --> x509["tsumiki-x509"]
+    app["downstream application"] --> x509["tsumiki-x509"]
     app --> awslc["tsumiki-crypto-aws-lc-rs<br/>(default backend)"]
+
+    cli["tsumiki-cli"] --> x509
+    cli -. "M3" .-> awslc
 
     conf["tsumiki-crypto-conformance<br/>(future, publish = false)"] -.-> crypto
     conf -.-> awslc
@@ -169,7 +172,7 @@ pub enum VerificationScheme {
 
 /// Fast, strictly validated standard schemes + open escape hatch for custom OIDs / HSM / PQC.
 /// Implements `Display` and `From<VerificationScheme>`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum VerificationAlgorithm<'a> {
     Known(VerificationScheme),
     Custom {
@@ -263,11 +266,12 @@ pub struct VerificationInput<'a> {
 - **Default security policy (all backends; verified in `tsumiki-crypto-aws-lc-rs` unit & `tests/pkix_integration.rs` suites, and future shared `crypto/conformance/` once Backend #2 lands)**:
   - **Weak algorithms rejected by default**: MD5, SHA-1, and RSA keys smaller
     than 2048 bits are excluded from every backend's `DEFAULT_PROVIDER`.
-  - **RSA key bounds**: modulus length MUST be within `2048..=8192` bits and
-    odd (matching `aws-lc-rs` / `ring` and preventing CPU DoS from oversized
-    keys in future RustCrypto backends), and invalid public exponents (even or
-    `< 3`) MUST be rejected. `AwsLcProvider` enforces odd `2..=33`-bit public
-    exponents (`3 <= e < 2^33`), matching AWS-LC / BoringSSL / `ring` defaults.
+  - **RSA key bounds**: the modulus MUST be an odd integer whose bit length is
+    within `2048..=8192` bits (matching `aws-lc-rs` / `ring` and preventing CPU
+    DoS from oversized keys in future RustCrypto backends), and invalid public
+    exponents (even or `< 3`) MUST be rejected. `AwsLcProvider` enforces odd
+    public exponents with bit length in `2..=33` bits (`3 <= e < 2^33`),
+    matching AWS-LC / BoringSSL / `ring` defaults.
   - **ECDSA (`Ecdsa-Sig-Value`)**: MUST require strict DER encoding (rejecting
     non-minimal lengths/integers, negative values, trailing bytes, raw fixed
     `r || s`, and zero or out-of-range `r`/`s`) while **accepting both low-`s`
@@ -276,9 +280,10 @@ pub struct VerificationInput<'a> {
     key, 64-byte signature) and reject malleable scalars `S >= L`. Where
     backends differ on small-order or non-canonical point encodings (cofactored
     vs cofactorless verification), each backend documents its exact semantics:
-    `AwsLcProvider` delegates to AWS-LC's **cofactorless** verifier (accepts
-    small-order identity equations such as `A = identity, R = identity, S = 0`,
-    while rejecting `R = order-4`).
+    `AwsLcProvider` delegates to AWS-LC's **cofactorless** verifier
+    (`[S]B - [k]A == R`), which does not perform a small-order subgroup check
+    (so small-order public keys can verify whenever the cofactorless equation
+    holds, e.g., `A = identity, R = identity, S = 0`).
 
 ### 3. Capability Trait & Error Algebra
 
@@ -327,7 +332,10 @@ Separating `VerifyError::UnsupportedAlgorithm` from hard failures (`InvalidParam
 
 Cryptographic failure internals (e.g., RSA padding details) are always
 collapsed into `VerifyError::InvalidSignature` to avoid cryptographic oracles.
-Across all backends, syntactic/shape/key-size policy violations (SPKI DER
+Across all backends, algorithm-support dispatch runs first — unsupported
+algorithms MUST return `VerifyError::UnsupportedAlgorithm` even when key or
+signature bytes are malformed (preserving safe fallback precedence). For
+**supported** algorithms, syntactic/shape/key-size policy violations (SPKI DER
 wrappers, compressed/hybrid EC points, wrong key lengths, out-of-range RSA
 moduli or invalid/oversized exponents) MUST return
 `VerifyError::InvalidPublicKey`, whereas mathematically invalid keys detected
@@ -336,9 +344,10 @@ out-of-field coordinates where `aws-lc-rs` returns a single opaque error) MAY
 return either `InvalidPublicKey` or `InvalidSignature` — both are hard
 non-fallback errors.
 Keeping `VerifyError` a `Copy` unit-variant enum avoids allocating and cloning
-`AlgorithmIdentifier` on fallback paths; callers at the final boundary (such as
-`tsumiki-x509::Error`) already hold both `AlgorithmIdentifier`s and attach rich
-diagnostic context only when verification fails.
+`AlgorithmIdentifier` on fallback paths; callers at the application or
+higher-level crate boundary (such as M3's `tsumiki_x509::error::Error`) already
+hold both `AlgorithmIdentifier`s and can attach rich diagnostic context when
+verification fails.
 
 rustls's `SignatureScheme` → algorithm mapping is a TLS-negotiation concern and
 is intentionally **not** modeled here; a certificate/CRL toolkit only needs
