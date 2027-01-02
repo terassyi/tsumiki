@@ -16,6 +16,14 @@ use tsumiki_crypto::{
 
 /// Zero-sized cryptographic provider backed by `aws-lc-rs`.
 ///
+/// # Ed25519 Verification Semantics
+///
+/// Enforces raw 32-byte public keys and 64-byte signatures (rejecting full
+/// SPKI DER wrappers with [`VerifyError::InvalidPublicKey`]) and delegates to
+/// AWS-LC's **cofactorless** Ed25519 verifier, which rejects malleable scalars
+/// (`S >= L`) per RFC 8032 §5.1.7 but does not reject small-order public keys
+/// when the cofactorless equation holds (e.g., `A = identity, R = identity, S = 0`).
+///
 /// # Example
 ///
 /// ```

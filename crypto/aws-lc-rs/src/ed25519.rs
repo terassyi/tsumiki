@@ -11,6 +11,14 @@ const ED25519_SIGNATURE_LEN: usize = 64;
 /// Enforces exact raw lengths before delegating to `aws-lc-rs` so that
 /// full SPKI DER wrappers (which `aws-lc-rs` otherwise accepts implicitly)
 /// are rejected with [`VerifyError::InvalidPublicKey`].
+///
+/// # Backend Semantics (RFC 8032 §5.1.7)
+///
+/// `aws-lc-rs` performs **cofactorless** verification (`[S]B - [k]A == R`)
+/// while enforcing canonical scalar bounds (`S < L`). It does **not** reject
+/// small-order public keys when the cofactorless equation is satisfied
+/// (for example, `A = identity, R = identity, S = 0` verifies as `Ok(())`
+/// for any message, whereas `A = identity, R = order-4, S = 0` is rejected).
 pub(crate) fn verify(input: VerificationInput<'_>) -> Result<(), VerifyError> {
     let public_key = input.public_key().as_bytes();
     if public_key.len() != ED25519_PUBLIC_KEY_LEN {
@@ -195,14 +203,27 @@ mod tests {
         );
     }
 
-    #[test]
-    fn rejects_identity_small_order_key_and_zero_signature() {
+    #[rstest]
+    #[case::empty(b"".as_slice())]
+    #[case::nonempty(b"tsumiki-ed25519-identity-key-check".as_slice())]
+    fn cofactorless_and_identity_key_semantics(#[case] msg: &[u8]) {
+        // Identity point (0, 1) encodes as [0x01, 0, ..., 0].
         let mut identity_pk = [0u8; 32];
         identity_pk[0] = 0x01;
-        let zero_sig = [0u8; 64];
+
+        // R = [0; 32] encodes an order-4 point != identity, so cofactorless
+        // verification ([0]B - [k]A = identity != R) rejects it.
+        let order4_r_sig = [0u8; 64];
         assert_eq!(
-            verify_raw(&identity_pk, b"", &zero_sig),
+            verify_raw(&identity_pk, msg, &order4_r_sig),
             Err(VerifyError::InvalidSignature)
         );
+
+        // Distinguishing vector: A = identity, R = identity, S = 0 satisfies
+        // [0]B - [k]A = identity == R. AWS-LC's cofactorless ED25519_verify
+        // accepts this without rejecting small-order public keys.
+        let mut identity_r_sig = [0u8; 64];
+        identity_r_sig[0] = 0x01;
+        assert_eq!(verify_raw(&identity_pk, msg, &identity_r_sig), Ok(()));
     }
 }

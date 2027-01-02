@@ -28,6 +28,12 @@ git_release_enable = false
 git_tag_enable = true
 
 [[package]]
+name = "tsumiki-crypto-aws-lc-rs"
+publish = true
+git_release_enable = false
+git_tag_enable = true
+
+[[package]]
 name = "tsumiki-examples"
 publish = false
 git_release_enable = false
