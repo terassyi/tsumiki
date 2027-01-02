@@ -1,7 +1,5 @@
 //! RSASSA-PKCS1-v1_5 signature verification (RFC 8017) backed by `aws-lc-rs`.
 
-use std::cmp::Ordering;
-
 use aws_lc_rs::signature;
 use tsumiki_crypto::{DigestAlgorithm, SubjectPublicKeyBytes, VerificationInput, VerifyError};
 
@@ -9,6 +7,9 @@ const DER_TAG_INTEGER: u8 = 0x02;
 const DER_TAG_SEQUENCE: u8 = 0x30;
 const MIN_MODULUS_BITS: usize = 2048;
 const MAX_MODULUS_BITS: usize = 8192;
+// Matches AWS-LC / BoringSSL / ring default public exponent bounds (odd, 3 <= e < 2^33).
+const MIN_EXPONENT_BITS: usize = 2;
+const MAX_EXPONENT_BITS: usize = 33;
 
 /// RSASSA-PKCS1-v1_5 verifier bound to a supported SHA-2 digest.
 #[derive(Clone, Copy)]
@@ -39,7 +40,7 @@ impl RsaPkcs1Verifier {
 /// Validated raw PKCS#1 `RSAPublicKey` DER (`SEQUENCE { INTEGER(n), INTEGER(e) }`).
 ///
 /// Rejects full SPKI DER wrappers (which `aws-lc-rs` otherwise accepts implicitly),
-/// non-canonical DER, out-of-range/even moduli, and invalid public exponents.
+/// non-canonical DER, out-of-range/even moduli, and invalid or oversized public exponents.
 struct Pkcs1PublicKey<'a>(&'a [u8]);
 
 impl AsRef<[u8]> for Pkcs1PublicKey<'_> {
@@ -66,9 +67,10 @@ impl<'a> TryFrom<SubjectPublicKeyBytes<'a>> for Pkcs1PublicKey<'a> {
             .bit_len()
             .is_some_and(|bits| (MIN_MODULUS_BITS..=MAX_MODULUS_BITS).contains(&bits))
             && modulus.is_odd();
-        let valid_exponent = exponent.is_odd()
-            && exponent >= PositiveDerUint::MIN_RSA_EXPONENT
-            && exponent < modulus;
+        let valid_exponent = exponent
+            .bit_len()
+            .is_some_and(|bits| (MIN_EXPONENT_BITS..=MAX_EXPONENT_BITS).contains(&bits))
+            && exponent.is_odd();
 
         if valid_modulus && valid_exponent {
             Ok(Self(bytes.as_bytes()))
@@ -137,12 +139,10 @@ impl<'a> DerSlice<'a> {
 }
 
 /// Strictly minimal, positive big-endian DER `INTEGER` magnitude (first byte non-zero).
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy)]
 struct PositiveDerUint<'a>(&'a [u8]);
 
 impl PositiveDerUint<'_> {
-    const MIN_RSA_EXPONENT: Self = Self(&[3]);
-
     fn bit_len(self) -> Option<usize> {
         let first = *self.0.first()?;
         self.0
@@ -154,21 +154,6 @@ impl PositiveDerUint<'_> {
 
     fn is_odd(self) -> bool {
         self.0.last().is_some_and(|&b| b & 1 == 1)
-    }
-}
-
-impl Ord for PositiveDerUint<'_> {
-    fn cmp(&self, other: &Self) -> Ordering {
-        self.0
-            .len()
-            .cmp(&other.0.len())
-            .then_with(|| self.0.cmp(other.0))
-    }
-}
-
-impl PartialOrd for PositiveDerUint<'_> {
-    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
-        Some(self.cmp(other))
     }
 }
 
@@ -337,6 +322,7 @@ mod tests {
     #[case::exp_even_65536(synthetic_rsa_key(2048, true, &[0x01, 0x00, 0x00]))]
     #[case::exp_negative(synthetic_rsa_key(2048, true, &[0xff]))]
     #[case::exp_non_minimal_zero(synthetic_rsa_key(2048, true, &[0x00, 0x03]))]
+    #[case::exp_34_bits(synthetic_rsa_key(2048, true, &[0x02, 0x00, 0x00, 0x00, 0x01]))]
     fn rejects_invalid_modulus_and_exponent_keys(#[case] key: Vec<u8>) {
         let sig = decode_hex(RSA2048_SIG);
         assert_eq!(
@@ -346,7 +332,7 @@ mod tests {
     }
 
     #[test]
-    fn rejects_exponent_ge_modulus_and_accepts_8192_key_bound() {
+    fn rejects_exponent_ge_modulus_and_accepts_upper_key_bounds() {
         let sig = decode_hex(RSA2048_SIG);
 
         // e == modulus fails key validation
@@ -359,6 +345,13 @@ mod tests {
         assert_eq!(
             verify_rsa256(&eq_key, MSG, &sig),
             Err(VerifyError::InvalidPublicKey)
+        );
+
+        // 33-bit max odd exponent (2^33 - 1) passes key bounds and fails signature check
+        let exp33_key = synthetic_rsa_key(2048, true, &[0x01, 0xff, 0xff, 0xff, 0xff]);
+        assert_eq!(
+            verify_rsa256(&exp33_key, MSG, &sig),
+            Err(VerifyError::InvalidSignature)
         );
 
         // 8192-bit well-formed key passes key bounds and fails signature check

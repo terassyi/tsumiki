@@ -31,8 +31,8 @@ use tsumiki_crypto::{
 ///   keys with [`VerifyError::InvalidPublicKey`]) and verifies strict ASN.1 DER
 ///   `Ecdsa-Sig-Value` signatures (accepting both low-`s` and high-`s`).
 /// - **RSA PKCS#1 v1.5 (SHA-256)**: enforces raw PKCS#1 `RSAPublicKey` DER
-///   (`2048..=8192`-bit odd modulus and odd public exponent `3 <= e < n`;
-///   rejecting SPKI DER wrappers and undersized/malformed keys with
+///   (`2048..=8192`-bit odd modulus and `2..=33`-bit odd public exponent;
+///   rejecting SPKI DER wrappers and undersized/oversized/malformed keys with
 ///   [`VerifyError::InvalidPublicKey`]).
 ///
 /// # Example
