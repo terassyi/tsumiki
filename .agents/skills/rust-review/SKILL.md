@@ -35,10 +35,10 @@ Determine which mode applies from the caller's prompt:
 - **Workspace DAG compliance**:
   - Core pipeline: `tsumiki -> pem -> der -> asn1 -> pkix-types -> {x509, pkcs} -> cli`.
   - Crypto layer (`docs/crypto_backend.md`):
-    - Verification traits live in `pkix-types` (zero crypto dependencies).
-    - `Provider` machinery lives in `tsumiki-crypto` (depends on `pkix-types` only).
+    - `tsumiki-pkix-types` stays pure data types (no crypto traits).
+    - `VerificationScheme` / `VerificationAlgorithm` (Open-Closed ADT), validated `VerificationInput` newtypes, `VerifyError`, `SignatureVerifier` capability trait, and combinators (`or_else`, `restrict`, `RejectAll`) live in `tsumiki-crypto` (`crypto/core/`, zero crypto dependencies).
     - **`x509` and `pkix-types` MUST NEVER depend on any concrete crypto backend crate** (`tsumiki-crypto-aws-lc-rs`, `tsumiki-crypto-ring`, `tsumiki-crypto-rustcrypto`).
-    - Each backend crate depends only on `tsumiki-crypto`, `pkix-types`, and its own underlying crypto library.
+    - Each backend crate lives as a sibling directory under `crypto/` (no nested `crypto/Cargo.toml`), defines its own ZST provider type (`const DEFAULT_PROVIDER`), and depends only on `tsumiki-crypto`, `tsumiki-pkix-types`, and its own underlying crypto library without exposing backend-library types in its public API.
 - **Pure-Rust isolation**: Verify that feature unification or transitive dependencies do not leak C/assembly crates (e.g., `aws-lc-rs`, `ring`, `openssl`) into pure-Rust crates (`pkix-types`, `x509`, `tsumiki-crypto`, `tsumiki-crypto-rustcrypto`).
 - **Workspace version consistency**: Every internal `tsumiki*` dependency in any `Cargo.toml` (`dependencies`, `dev-dependencies`, `build-dependencies`) MUST specify **both** `version` and `path`, matching the target member's version (`tools/check-versions.rs` / `just check-versions`).
 - **Feature flag hygiene**:
@@ -50,23 +50,24 @@ Determine which mode applies from the caller's prompt:
   - Push back on unnecessary or unmaintained third-party crates when `std` or existing workspace deps suffice.
 
 ### 3. Public API Ergonomics, Type Safety & SemVer
-- **Strong typing**: Prefer domain newtypes/enums over raw `String`, `Vec<u8>`, or magic integers where invariants exist.
+- **Parse, Don't Validate & strong typing**: Flag adjacent raw `&[u8]` / `String` / primitive parameters where roles can be swapped or invariants (e.g., `BitString::unused_bits() == 0`, exact TBS DER) can be forgotten. Prefer zero-cost domain newtypes with validating constructors, ADTs (or Open-Closed ADTs) that make illegal combinations unrepresentable, and lightweight opaque witnesses (e.g., `VerifiedSignature`) where downstream invariants depend on prior checks.
+- **Capability separation & generic hygiene**: Verify orthogonal capability traits (`SignatureVerifier` vs `SecureRandom` / `KeyGenerator<Spec>` / `Signer`), `<T: Trait + ?Sized>` with outlined non-generic preparation at stateless boundaries, no type parameters on runtime-heterogeneous domain values (`Certificate`), and `Arc<dyn Trait>` erasure in stateful structs to prevent generic proliferation.
 - **Consistent tsumiki traits**:
   - Follow `tsumiki::decoder::Decoder` / `DecodableFrom` and `tsumiki::encoder::Encoder` / `EncodableTo` conventions.
   - Implement standard traits (`From`, `TryFrom`, `Display`, `PartialEq`, `Eq`, `Clone`, `Debug`) cleanly and consistently.
-  - Add `#[must_use]` on pure getters, builders, and verification/validation helpers where ignoring the return value is a bug.
+  - Add `#[must_use]` on pure getters, builders, and verification/validation helpers where ignoring the return value is a bug (avoid `#[must_use]` on lightweight witness types already wrapped in `Result` if callers legitimately discard them via `?`).
 - **Extensibility & SemVer**:
   - Check for `#[non_exhaustive]` on public enums and `Error` types likely to grow (e.g., algorithms, extensions, validation errors).
   - Flag unintended breaking changes to public signatures, module paths (e.g., `tsumiki_x509::{cert, crl, extensions, error}`), or `serde` JSON/YAML schema.
   - Check `rustls-pki-types` interop (`TryFrom`/`From` behind `#[cfg(feature = "rustls")]`) for ergonomic, lossless conversions and `'static` vs borrowed lifetime hygiene.
-- **Error design (`thiserror` 2.0)**:
-  - Error variants should carry structured context (not opaque `String` when a typed field/enum fits), propagate cleanly with `#[from]` / `?`, and avoid conflating distinct failure modes (e.g., parse error vs unsupported algorithm vs invalid signature).
+- **Error design & error algebra (`thiserror` 2.0)**:
+  - Error variants should carry structured context (not opaque `String` when a typed field/enum fits), propagate cleanly with `#[from]` / `?`, and strictly separate recoverable "unsupported" outcomes (eligible for `or_else` fallback) from hard failures (`InvalidParameters`, `InvalidPublicKey`, `InvalidSignature`, `DisallowedByPolicy`) that MUST short-circuit.
 
 ### 4. Idiomatic Rust & Performance
 - **Functional & immutable style**: Prefer iterators/combinators and pattern matching over imperative loops with scattered `let mut` state when equally readable.
 - **Ownership & borrowing**: Accept slices (`&[u8]`, `&str`) rather than `&Vec<u8>` or `&String`; avoid redundant `.clone()`, `.to_vec()`, or intermediate allocations on hot decode/encode paths.
 - **Zero-copy & lazy work**: Keep `nom` parsing efficient; preserve lazy extension decoding (`cert.extension::<T>()`) and avoid unnecessary full re-encoding or quadratic scans over large CRLs/chains.
-- **Send / Sync / Object safety**: For traits like `SignatureVerificationAlgorithm` or `Provider`, verify `Send + Sync + Debug` bounds and `const`-constructibility (`DEFAULT_PROVIDER`) where required by `docs/crypto_backend.md`.
+- **Send / Sync / Object safety**: For capability traits like `SignatureVerifier`, verify `Send + Sync + Debug` bounds, object safety (`?Sized` blanket impls for `&V`/`Box<V>`/`Arc<V>`), `const` ZST `DEFAULT_PROVIDER`, outlined non-generic preparation in `x509`, and orthogonal M6/M7 traits (`KeyGenerator<Spec>`, `SecureRandom`, `Signer`) per `docs/crypto_backend.md`.
 - **Modularity & clarity**: Flag overly long functions, duplicated decode/encode boilerplate across extensions/crates, or dead code / suppressed lints (`#[allow(...)]` without justification).
 
 ### 5. Testing, Rustdoc & CI Quality

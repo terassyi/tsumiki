@@ -24,7 +24,7 @@ tsumiki (core traits: Encoder / Decoder)
 | `pem/` | `tsumiki-pem` | PEM parsing/encoding (RFC 7468) |
 | `der/` | `tsumiki-der` | DER TLV parser/encoder using `nom` (ITU-T X.690) |
 | `asn1/` | `tsumiki-asn1` | ASN.1 `Element` / `ASN1Object` representation (ITU-T X.680) |
-| `pkix-types/` | `tsumiki-pkix-types` | Shared PKIX types (`AlgorithmIdentifier`, `Name`, `SubjectPublicKeyInfo`, `Time`, etc.) and future verification trait |
+| `pkix-types/` | `tsumiki-pkix-types` | Pure PKIX data types (`AlgorithmIdentifier`, `Name`, `SubjectPublicKeyInfo`, `Time`, etc.) |
 | `pkcs/` | `tsumiki-pkcs` | PKCS#1 (RFC 8017), PKCS#8 (RFC 5958), PKCS#9 (RFC 2985), SEC1 (RFC 5915), optional `rustls` feature |
 | `x509/` | `tsumiki-x509` | X.509 v1/v2/v3 certificates (`cert`), CRLs (`crl`), shared extensions (`extensions`), optional `rustls` feature |
 | `cli/` | `tsumiki-cli` | `tsumiki` CLI binary (`cert`, `crl`, `der`, `asn1`, `pkcs` inspect + remote TLS fetch) |
@@ -32,9 +32,9 @@ tsumiki (core traits: Encoder / Decoder)
 
 ### Planned Crypto Layer (`docs/crypto_backend.md`)
 
-When implementing M2+ (`tsumiki-crypto`, `tsumiki-crypto-aws-lc-rs`, `tsumiki-crypto-ring`, `tsumiki-crypto-rustcrypto`):
-- **Dependency inversion is strict**: verification traits live in `pkix-types`, `Provider` machinery lives in `tsumiki-crypto`, and concrete crypto implementations live in separate per-backend crates.
-- **`x509` and `pkix-types` MUST NEVER depend on a concrete backend crate** (`aws-lc-rs`, `ring`, or RustCrypto). Callers (apps / `cli`) select and inject a `Provider`.
+When implementing M2+ (`crypto/core/` → `tsumiki-crypto`, `crypto/aws-lc-rs/` → `tsumiki-crypto-aws-lc-rs`, future `crypto/ring/` / `crypto/rustcrypto/`, and unpublished `crypto/conformance/`):
+- **Dependency inversion is strict**: `tsumiki-pkix-types` stays pure data types; `VerificationScheme` / `VerificationAlgorithm` (Open-Closed ADT), validated `VerificationInput` newtypes, `VerifyError`, `SignatureVerifier` capability trait, and algebraic combinators (`or_else`, `restrict`, `RejectAll`) live in `tsumiki-crypto` (`crypto/core/`, zero crypto library dependencies); concrete crypto implementations live in separate sibling crates under `crypto/` registered directly in the root workspace `Cargo.toml` (no nested `crypto/Cargo.toml`).
+- **`x509` and `pkix-types` MUST NEVER depend on a concrete backend crate** (`aws-lc-rs`, `ring`, or RustCrypto). `x509` accepts `<V: SignatureVerifier + ?Sized>` (and stateful M5 types erase to `Arc<dyn SignatureVerifier>`); callers (apps / `cli`) select and inject a backend provider (e.g., `&tsumiki_crypto_aws_lc_rs::DEFAULT_PROVIDER`).
 - **Pure-Rust isolation**: depending only on `tsumiki-crypto-rustcrypto` must never pull C/assembly dependencies into the dependency tree.
 
 ### Key Documentation
@@ -103,6 +103,13 @@ When handling findings from any reviewer (Gate 1/2 subagents, GitHub Copilot, or
 - **Zero panics in library code**: No `.unwrap()`, `.expect()`, `panic!()`, `todo!()`, `unimplemented!()`, or direct slice/vec indexing (`bytes[i]`, `&bytes[a..b]`) in non-test library code. Use `?`, `.ok_or(...)`, `.get(...)`, `.first()`, pattern matching, and checked arithmetic (`checked_add`, `checked_sub`, etc.).
 - **Exact TBS bytes invariant**: Signature verification over `Certificate` and `CertificateList` MUST operate on the preserved original DER bytes of `tbsCertificate` / `tbsCertList` — never by re-encoding parsed Rust structs.
 - **No secret leakage**: Never include private key material or raw secret bytes in error messages, logs, or unintended `Display` outputs.
+
+### Type Safety & Domain Modeling
+- **Parse, Don't Validate (smart constructors & domain newtypes)**: Avoid adjacent raw `&[u8]` / `String` / primitive parameters where roles can be swapped or invariants must hold. Wrap validated data in zero-cost borrowed/owned newtypes whose constructors enforce invariants at the boundary (e.g., `SubjectPublicKeyBytes` / `SignatureBytes` enforcing `BitString::unused_bits() == 0` and non-empty slices, `TbsBytes` separating original DER from re-encoded structs).
+- **Make illegal states unrepresentable (ADTs)**: Parse runtime-discovered structures (such as `(public_key_alg, signature_alg)` pairs or RFC parameter variants) once at the boundary into algebraic data types (`enum`) rather than re-parsing raw `AlgorithmIdentifier`s across layers. Where open extensibility is required, use an Open-Closed ADT (`Known(...) | Custom { .. }`) and fail closed on recognized OIDs with malformed parameters or cross-family mismatches.
+- **Compile-time capability separation & pragmatic erasure**: Separate pure operations (`SignatureVerifier`) from effectful/secret-bearing capabilities (`SecureRandom`, `KeyGenerator<Spec>`, `Signer`) into orthogonal minimal traits so unsupported backend capabilities fail at compile time. Accept `<T: Trait + ?Sized>` at stateless method boundaries (outlining non-generic preparation to avoid monomorphization bloat), avoid type-parameterizing runtime-heterogeneous domain values (such as `Certificate`), and erase to `Arc<dyn Trait>` inside stateful higher-level structs (e.g., `CertValidator`) to stop generic proliferation.
+- **Error algebra & non-fallback failures**: Distinguish recoverable "not handled" errors (e.g., `UnsupportedAlgorithm`) from hard failures (`InvalidParameters`, `InvalidPublicKey`, `InvalidSignature`, `DisallowedByPolicy`) in the type system so combinators (`or_else`, `restrict`) short-circuit safely without cross-backend bypasses.
+- **Lightweight witnesses for chained invariants**: When downstream operations depend on prior verification/validation (e.g., assembling a `VerifiedChain`), prefer returning an opaque crate-constructed witness (e.g., `VerifiedSignature`) over discarding proof into `()`.
 
 ### Rust Style & Patterns
 - **Conversion pipeline**: Follow `tsumiki::decoder::Decoder` / `tsumiki::encoder::Encoder` (`Pem -> Vec<u8> -> Der -> ASN1Object -> Domain Type`) and marker traits (`DecodableFrom` / `EncodableTo`).

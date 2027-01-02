@@ -18,7 +18,7 @@ milestone **M2** in the [Roadmap](./ROADMAP.md).
 
 - The **default backend is `aws-lc-rs`**, following rustls.
 - The backend is pluggable: `ring` and a pure-Rust RustCrypto backend are also
-  provided and can be selected instead.
+  planned and can be selected instead once implemented.
 
 ### "pure Rust" is not compromised
 
@@ -31,46 +31,55 @@ pure-Rust dependency tree can select the RustCrypto backend.
 
 ## Scope: verify first
 
-The first cut implements **signature verification only**. The signing side
-(key provider, signing keys, signers, secure random) is deferred to the
-key-generation / certificate-signing milestones (M6/M7), at which point it will
-mirror rustls's `SigningKey` / `Signer` / `KeyProvider` / `SecureRandom`
-shapes as tsumiki's own traits.
+The first cut implements **signature verification only** as a pure,
+deterministic capability (`SignatureVerifier`). Effectful capabilities —
+`SecureRandom`, `KeyGenerator<Spec>`, and `Signer` / `SigningKey` — are
+deferred to M6/M7 as separate orthogonal traits so that backends with partial
+capabilities (for example, `ring` lacking RSA key generation) fail at
+**compile time** rather than runtime.
 
 ## Crate Structure
 
 The providers are split into **separate crates** (mirroring rustls `0.24-dev`),
-rather than feature-gated modules inside a single crate.
+rather than feature-gated modules inside a single crate. To keep the repository
+root uncluttered, all crypto crates are grouped as sibling directories under
+`crypto/` and registered directly in the root workspace `Cargo.toml` (no nested
+`crypto/Cargo.toml`):
 
-| rustls `0.24-dev`               | tsumiki                         | Role                                                          |
-|---------------------------------|---------------------------------|---------------------------------------------------------------|
-| `rustls-pki-types`              | **pkix-types**                  | Shared types **+ the verification trait definition**          |
-| `rustls` (core)                 | **tsumiki-crypto** (new)        | `Provider` machinery; (later) signing traits. No crypto impl. |
-| `rustls-webpki` (consumer)      | **x509**                        | Drives verification via a `Provider`                          |
-| `rustls-aws-lc-rs`              | **tsumiki-crypto-aws-lc-rs**    | Default backend; trait impls + `DEFAULT_PROVIDER`             |
-| `rustls-ring`                   | **tsumiki-crypto-ring**         | `ring` backend                                                |
-| `rustls-rustcrypto` (3rd-party) | **tsumiki-crypto-rustcrypto**   | Pure-Rust backend (RustCrypto crates)                         |
+| Directory | Crate | Role |
+|---|---|---|
+| `pkix-types/` | **tsumiki-pkix-types** | Pure PKIX data types (`AlgorithmIdentifier`, `SubjectPublicKeyInfo`, etc.). No crypto traits. |
+| `crypto/core/` | **tsumiki-crypto** | `VerificationScheme` / `VerificationAlgorithm` (Open-Closed ADT), validated `VerificationInput` newtypes, `VerifyError`, `SignatureVerifier` capability trait, and algebraic combinators (`or_else`, `restrict`, `RejectAll`); (later) orthogonal signing/keygen traits. Zero crypto library dependencies. |
+| `crypto/aws-lc-rs/` | **tsumiki-crypto-aws-lc-rs** | Default backend: `pub struct AwsLcProvider`, `pub const DEFAULT_PROVIDER`, `SignatureVerifier` impl, `pub use tsumiki_crypto;` |
+| `crypto/ring/` | **tsumiki-crypto-ring** | `ring` backend (`RingProvider`, future) |
+| `crypto/rustcrypto/` | **tsumiki-crypto-rustcrypto** | Pure-Rust backend over RustCrypto crates (`RustCryptoProvider`, future) |
+| `crypto/conformance/` | **tsumiki-crypto-conformance** | Unpublished (`publish = false`) inverted-dependency conformance test suite shared across backends |
 
-Three layers, mirroring rustls's pki-types / core / backend:
+Unlike rustls — which places `SignatureVerificationAlgorithm` in
+`rustls-pki-types` to avoid a cycle between `rustls` and `rustls-webpki` —
+tsumiki has a strictly acyclic `x509 --> tsumiki-crypto --> pkix-types` graph.
+Consolidating all crypto abstractions inside **`tsumiki-crypto`** keeps
+`pkix-types` purely data-focused while giving consumers and custom backend
+implementors a single abstraction crate.
 
-- **trait definition** → `pkix-types`
-- **`Provider` machinery** → `tsumiki-crypto`
-- **trait implementations** → each backend crate
+Placing `crypto/core/` and each backend (`crypto/aws-lc-rs/`, etc.) as sibling
+directories (rather than nesting backends under the `tsumiki-crypto` package
+root) also prevents path-based release tools (`release-plz`) from treating
+backend edits as changes to `tsumiki-crypto`. For `crypto/conformance/`, tests
+live under `src/lib.rs` (`#[cfg(test)]`) so they run automatically under
+`just test` (`--lib`), internal `tsumiki-*` dependencies declare both `version`
+and `path` (`tools/check-versions.rs`), and the crate is explicitly excluded in
+`.github/release-plz.toml`.
 
 ### Why separate crates (not a single crate with feature-gated modules)
 
-| Aspect                | Separate crates (chosen)                                            | Single crate + features (rejected)                              |
-|-----------------------|--------------------------------------------------------------------|-----------------------------------------------------------------|
-| Dependency isolation  | Depend only on the backend crate you use; no accidental C build    | Cargo features are additive/unified — another crate enabling `aws-lc-rs` pulls the C build in |
-| Pure-Rust guarantee   | Depending only on `tsumiki-crypto-rustcrypto` guarantees pure Rust | Hard to guarantee across the whole dependency graph             |
-| Multiple backends     | One backend per crate; no conflict                                 | Both features on → "which default?" ambiguity                   |
-| rustls affinity       | Matches current rustls; "add a provider crate" experience          | The old layout rustls deliberately moved away from              |
-| API discoverability   | `tsumiki_crypto_aws_lc_rs::DEFAULT_PROVIDER` (spread across crates) | `tsumiki_crypto::aws_lc_rs::…` (one namespace)                  |
-| Workspace overhead    | 4 new crates                                                       | 1 new crate                                                     |
-
-The decisive factors were dependency isolation (not forcing the `aws-lc-rs` C
-build on pure-Rust consumers), non-conflicting multiple backends, and affinity
-with the current rustls layout.
+| Aspect | Separate crates under `crypto/` (chosen) | Single crate + features (rejected) |
+|---|---|---|
+| Dependency isolation | Depend only on the backend crate you use; zero C/asm leakage via Cargo feature unification | Cargo features are additive/unified — another crate enabling `aws-lc-rs` pulls the C build in |
+| Pure-Rust guarantee | Depending only on `tsumiki-crypto-rustcrypto` guarantees pure Rust | Hard to guarantee across the whole dependency graph |
+| SemVer & MSRV isolation | Pre-1.0 backend churn (`ring`, RustCrypto) stays local to that backend crate | Any backend's breaking bump or MSRV raise ripples into `tsumiki-crypto` and `x509` |
+| Multiple backends | One backend per crate; zero conflict, equal footing for 3rd-party HSM/KMS providers | Shared manifest; `--all-features` conflicts with FIPS and bloats CI matrices |
+| Repository root cleanliness | Single `crypto/` directory at repo root (`crypto/core`, `crypto/aws-lc-rs`, ...) | Single `crypto/` directory |
 
 ### Dependency direction
 
@@ -79,11 +88,14 @@ B").
 
 ```mermaid
 graph TD
-    app["application / CLI"] --> x509
+    app["application / CLI"] --> x509["tsumiki-x509"]
     app --> awslc["tsumiki-crypto-aws-lc-rs<br/>(default backend)"]
 
-    x509 --> crypto["tsumiki-crypto"]
-    x509 --> pkix["pkix-types"]
+    conf["tsumiki-crypto-conformance<br/>(publish = false)"] -.-> crypto
+    conf -.-> awslc
+
+    x509 --> crypto["tsumiki-crypto<br/>(crypto/core)"]
+    x509 --> pkix["tsumiki-pkix-types"]
 
     awslc --> crypto
     awslc --> pkix
@@ -100,99 +112,314 @@ graph TD
     crypto --> pkix
 ```
 
-`tsumiki-crypto-ring` and `tsumiki-crypto-rustcrypto` are available as
+`tsumiki-crypto-ring` and `tsumiki-crypto-rustcrypto` are planned as
 alternative backends; the application selects one by depending on it instead of
 `tsumiki-crypto-aws-lc-rs`.
 
 Backend crates depend on their crypto library plus `tsumiki-crypto` and
-`pkix-types`. They do **not** depend on any webpki-equivalent — like rustls
-`0.24-dev` backends, they implement the verification trait directly.
+`tsumiki-pkix-types`. They implement the verification trait directly and must
+**not** expose any underlying crypto-library types or errors in their public
+API.
 
-**`x509` depends only on the abstraction (`pkix-types` + `tsumiki-crypto`), never
-on a backend crate.** This is what keeps the backend swappable — see
-[x509 Integration](#x509-integration).
+**`x509` always depends only on the pure abstraction (`tsumiki-crypto` +
+`tsumiki-pkix-types`), never on a backend crate.** Because `tsumiki-crypto`
+carries zero cryptographic library dependencies, `x509` does not need a
+`verify` feature gate; parse-only consumers remain 100% pure Rust with no C
+toolchain required.
 
-## The Verification Trait
+## Core Type Design (`tsumiki-crypto`)
 
-The verification trait (modeled on
-`rustls_pki_types::SignatureVerificationAlgorithm`) lives in **pkix-types**,
-mirroring rustls placing it in the shared `rustls-pki-types` crate.
+All cryptographic abstractions live in **`tsumiki-crypto`** (`crypto/core/`).
+The design follows *Parse, Don't Validate* and capability-trait separation:
 
-```rust
-// in pkix-types
-pub trait SignatureVerificationAlgorithm: Send + Sync + std::fmt::Debug {
-    fn verify_signature(
-        &self,
-        public_key: &[u8],
-        message: &[u8],
-        signature: &[u8],
-    ) -> Result<(), InvalidSignature>;
+### 1. Parse-Once Open-Closed Algorithm ADT
 
-    fn public_key_alg_id(&self) -> &AlgorithmIdentifier;
-    fn signature_alg_id(&self) -> &AlgorithmIdentifier;
-}
-```
-
-Placing it in `pkix-types` keeps that crate **crypto-implementation-free**: the
-trait only references `&[u8]` and the already-present `AlgorithmIdentifier`, so
-it adds no crypto dependency. (`pkcs`, which also depends on `pkix-types`, simply
-carries the trait declaration transitively — harmless, as in rustls.)
-
-## The Provider
-
-`tsumiki-crypto` defines a `Provider` — the analog of rustls's
-`WebPkiSupportedAlgorithms` — holding the set of verification algorithms and a
-lookup by `(public_key_alg_id, signature_alg_id)`.
+Rather than having every backend independently parse `AlgorithmIdentifier`
+(which risks parser differentials across backends and forces linear scans),
+`tsumiki-crypto` parses `(public_key_alg, signature_alg)` **once** at the
+boundary into an Open-Closed ADT:
 
 ```rust
 // in tsumiki-crypto
-pub struct Provider {
-    pub all: &'static [&'static dyn SignatureVerificationAlgorithm],
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum DigestAlgorithm {
+    Sha256,
+    Sha384,
+    Sha512,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum EcCurve {
+    P256,
+    P384,
+    P521,
+}
+
+/// Closed standard ADT eliminating invalid (key, signature) pairings by construction.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum VerificationScheme {
+    RsaPkcs1(DigestAlgorithm),
+    Ecdsa { curve: EcCurve, digest: DigestAlgorithm },
+    Ed25519,
+    // Future: RsaPss { digest, mgf1_digest, salt_len }, Ed448, MlDsa65, ...
+}
+
+/// Fast, strictly validated standard schemes + open escape hatch for custom OIDs / HSM / PQC.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum VerificationAlgorithm<'a> {
+    Known(VerificationScheme),
+    Custom {
+        public_key_alg: &'a AlgorithmIdentifier,
+        signature_alg: &'a AlgorithmIdentifier,
+    },
 }
 ```
 
+`VerificationAlgorithm::parse(public_key_alg, signature_alg)` is the single
+source of truth for RFC parameter rules:
+
+- **Three-stage parse contract (anti-downgrade & key/algorithm confusion defense)**:
+  1. **Malformed parameters on any recognized OID**: if any recognized standard
+     OID carries RFC-invalid parameters (e.g., `Some(_)` on Ed25519 or
+     `ecdsa-with-SHA*`, omitted / `Null` / non-OID `specifiedCurve` on
+     `ecPublicKey`, `Other` on RSA), `parse` MUST fail closed with
+     `Err(VerifyError::InvalidParameters)` and **never** fall back to `Custom`.
+  2. **Cross-family mismatch between known OIDs**: if both OIDs are recognized
+     standard OIDs belonging to incompatible families (e.g., `rsaEncryption` +
+     `ecdsa-with-SHA256`, `ecPublicKey` + `sha256WithRSAEncryption`, `Ed25519`
+     + non-Ed25519 known signature), `parse` MUST fail closed with
+     `Err(VerifyError::InvalidParameters)` and **never** fall back to `Custom`.
+  3. **Custom escape hatch**: `Ok(VerificationAlgorithm::Custom { .. })` is
+     returned **only** when all recognized OIDs have RFC-valid parameters and
+     at least one OID (or `ecPublicKey`'s `namedCurve` OID) lies outside
+     `VerificationScheme` (e.g., `rsaEncryption(Null)` + `id-RSASSA-PSS` /
+     `sha1WithRSAEncryption`, or `ecPublicKey(brainpoolP256r1 / secp256k1)` +
+     `ecdsa-with-SHA256(None)`). Every backend's `DEFAULT_PROVIDER` rejects all
+     `Custom` values with `VerifyError::UnsupportedAlgorithm`, so weak or
+     unrecognized algorithms are never accepted by default.
+- **RSA PKCS#1 v1.5**:
+  - Signature algorithm OIDs (`sha256/384/512WithRSAEncryption`): accept both
+    `Some(AlgorithmParameters::Null)` and omitted `None` per RFC 4055 §5;
+    reject `Other`.
+  - SPKI `rsaEncryption`: RFC 3279 §2.3.1 / RFC 4055 §1.2 specify `Null`, while
+    verification `parse` pragmatically also accepts omitted `None` for legacy
+    interoperability and rejects `Other`.
+  - This relaxation applies **only** to `VerificationAlgorithm::parse`: M3's
+    `tbs.signature == outer.signature_algorithm` check (RFC 5280 §4.1.1.2)
+    compares strictly without normalizing `None` vs `Some(Null)`, and future
+    signing/encoding (M6/M7) always emits `Some(AlgorithmParameters::Null)`.
+- **ECDSA**: requires `NamedCurve` on `ecPublicKey` (RFC 5480) and strictly
+  `None` on `ecdsa-with-SHA*` (RFC 5758). While `VerificationScheme::Ecdsa`
+  can represent any `(curve, digest)` pair, each backend's `DEFAULT_PROVIDER`
+  accepts only matched strengths (`P-256/SHA-256`, `P-384/SHA-384`,
+  `P-521/SHA-512`) and rejects cross-hash pairings as `UnsupportedAlgorithm`.
+- **Ed25519**: strictly `None` on both public key and signature algorithm
+  (RFC 8410).
+
+### 2. Validated Borrowed Input Newtypes & Cross-Backend Contract
+
+To prevent argument-order confusion (three adjacent `&[u8]` slices) and
+enforce octet alignment (`BitString::unused_bits() == 0`) at the type boundary,
+verification inputs are wrapped in zero-cost borrowed newtypes:
+
+```rust
+// in tsumiki-crypto
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SubjectPublicKeyBytes<'a>(&'a [u8]); // TryFrom<&'a BitString> enforces unused_bits == 0 & non-empty
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TbsBytes<'a>(&'a [u8]);              // from_der() — domain separation from re-encoded structs
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SignatureBytes<'a>(&'a [u8]);        // TryFrom<&'a BitString> enforces unused_bits == 0 & non-empty
+
+#[derive(Debug, Clone, Copy)]
+pub struct VerificationInput<'a> {
+    public_key: SubjectPublicKeyBytes<'a>,
+    tbs: TbsBytes<'a>,
+    signature: SignatureBytes<'a>,
+}
+```
+
+- **Byte encodings**:
+  - `SubjectPublicKeyBytes`: raw `BIT STRING` contents of
+    `SubjectPublicKeyInfo.subjectPublicKey` — PKCS#1 `RSAPublicKey` DER for
+    RSA, uncompressed SEC1 point `0x04 || X || Y` for ECDSA, raw 32-byte key
+    for Ed25519 (**not** a full SPKI DER wrapper).
+  - `TbsBytes`: exact original to-be-signed bytes (e.g.,
+    `Certificate::tbs_der()`, `CertificateList::tbs_der()`).
+  - `SignatureBytes`: raw `BIT STRING` contents of `signatureValue` — raw bytes
+    for RSA/Ed25519, ASN.1 DER `Ecdsa-Sig-Value` for ECDSA.
+- **Default security policy (all backends, enforced by `tsumiki-crypto-conformance`)**:
+  - **Weak algorithms rejected by default**: MD5, SHA-1, and RSA keys smaller
+    than 2048 bits are excluded from every backend's `DEFAULT_PROVIDER`.
+  - **RSA key bounds**: modulus length MUST be within `2048..=8192` bits
+    (matching `aws-lc-rs` / `ring` and preventing CPU DoS from oversized keys
+    in future RustCrypto backends), and invalid public exponents (even or `< 3`)
+    MUST be rejected.
+  - **ECDSA (`Ecdsa-Sig-Value`)**: MUST require strict DER encoding (rejecting
+    non-minimal lengths/integers, negative values, trailing bytes, and zero or
+    out-of-range `r`/`s`) while **accepting both low-`s` and high-`s`**
+    signatures for X.509 CA interoperability.
+  - **Ed25519 (RFC 8032 §5.1.7)**: MUST enforce exact lengths (32-byte public
+    key, 64-byte signature) and reject malleable scalars `S >= L`. Where
+    backends differ on small-order or non-canonical point encodings (cofactored
+    vs cofactorless verification), `tsumiki-crypto-conformance` classifies and
+    documents the exact behavior against RFC 8032 / Wycheproof vectors.
+
+### 3. Capability Trait, Error Algebra & Combinators
+
+```rust
+// in tsumiki-crypto
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
+pub enum VerifyError {
+    /// Verifier does not handle this algorithm (eligible for `or_else` fallback).
+    #[error("unsupported algorithm")]
+    UnsupportedAlgorithm,
+    /// RFC parameter violation (short-circuit; never fall back).
+    #[error("invalid algorithm parameters")]
+    InvalidParameters,
+    /// Malformed key, unused_bits != 0, or key-size policy violation (never fall back).
+    #[error("invalid public key")]
+    InvalidPublicKey,
+    /// Cryptographic verification failed or malformed signature (never fall back).
+    #[error("invalid signature")]
+    InvalidSignature,
+    /// Rejected by caller policy via `.restrict(...)` (never fall back).
+    #[error("algorithm disallowed by policy")]
+    DisallowedByPolicy,
+}
+
+/// Pure, deterministic, object-safe verification capability trait.
+pub trait SignatureVerifier: Send + Sync + std::fmt::Debug {
+    fn verify(
+        &self,
+        algorithm: VerificationAlgorithm<'_>,
+        input: VerificationInput<'_>,
+    ) -> Result<(), VerifyError>;
+}
+
+// Blanket impls for `&V`, `Box<V>`, `Arc<V>` where `V: SignatureVerifier + ?Sized`
+// allow seamless static (&AwsLcProvider) and dynamic (&dyn SignatureVerifier) dispatch.
+```
+
+Separating `VerifyError::UnsupportedAlgorithm` from hard failures enables safe,
+zero-allocation algebraic composition and fallback via `SignatureVerifierExt`:
+
+- **`RejectAll`**: identity element returning `Err(VerifyError::UnsupportedAlgorithm)`.
+- **`a.or_else(b)`**: delegates to `b` **only** on `Err(VerifyError::UnsupportedAlgorithm)`;
+  short-circuits immediately on `InvalidSignature`, `InvalidPublicKey`,
+  `InvalidParameters`, and `DisallowedByPolicy` to prevent cross-backend
+  differential bypasses.
+- **`a.restrict(predicate)`**: wraps an immutable verifier with a pure policy
+  gate returning `Err(VerifyError::DisallowedByPolicy)` when rejected.
+
+Cryptographic failure internals (e.g., RSA padding details) are always
+collapsed into `VerifyError::InvalidSignature` to avoid cryptographic oracles.
+Across all backends, syntactic/shape/key-size policy violations (SPKI DER
+wrappers, compressed EC points, wrong key lengths, out-of-range RSA moduli or
+invalid exponents) MUST return `VerifyError::InvalidPublicKey`, whereas
+mathematically invalid keys detected only inside the underlying crypto
+primitive (e.g., off-curve EC points where `aws-lc-rs` returns a single opaque
+error) MAY return either `InvalidPublicKey` or `InvalidSignature` — both are
+hard non-fallback errors under `or_else`.
+Keeping `VerifyError` a `Copy` unit-variant enum avoids allocating and cloning
+`AlgorithmIdentifier` on normal `or_else` fallback paths (where the primary
+verifier's `UnsupportedAlgorithm` is immediately discarded); callers at the
+final boundary (such as `tsumiki-x509::Error`) already hold both
+`AlgorithmIdentifier`s and attach rich diagnostic context only when all
+fallbacks are exhausted.
+
 rustls's `SignatureScheme` → algorithm mapping is a TLS-negotiation concern and
-is intentionally **not** modeled here; a certificate/CRL toolkit only needs the
-`(public_key_alg_id, signature_alg_id)` lookup.
+is intentionally **not** modeled here; a certificate/CRL toolkit only needs
+PKIX `(public_key_alg, signature_alg)` resolution.
 
 ## Backend Crates
 
-Each backend crate implements `SignatureVerificationAlgorithm` for its
-supported (key algorithm, hash) pairs over its crypto library, and exposes a
-compile-time provider constant (mirroring rustls's `DEFAULT_PROVIDER` const,
-rather than a `default_provider()` function):
+Each backend crate defines its own zero-sized provider type (e.g.,
+`AwsLcProvider`, future `RingProvider`, `RustCryptoProvider`), exposes a
+true `const DEFAULT_PROVIDER` (zero heap allocation, no `LazyLock` needed),
+implements `SignatureVerifier` with O(1) `match` dispatch over
+`VerificationScheme`, and re-exports `tsumiki_crypto`:
 
 ```rust
 // in tsumiki-crypto-aws-lc-rs
-pub const DEFAULT_PROVIDER: Provider = /* ... */;
-```
+pub use tsumiki_crypto;
 
-## x509 Integration
+#[derive(Debug, Clone, Copy, Default)]
+pub struct AwsLcProvider;
 
-`x509` depends only on the abstraction (`pkix-types` for the trait,
-`tsumiki-crypto` for `Provider`) and exposes signature verification as a thin
-adapter that **receives** a provider — it never names a backend crate:
+pub const DEFAULT_PROVIDER: AwsLcProvider = AwsLcProvider;
 
-```rust
-// in x509 — backend-agnostic
-use tsumiki_pkix_types::SignatureVerificationAlgorithm;
-use tsumiki_crypto::Provider;
-
-impl Certificate {
-    pub fn verify_signature(
+impl tsumiki_crypto::SignatureVerifier for AwsLcProvider {
+    fn verify(
         &self,
-        provider: &Provider,                 // backend injected by the caller
-        issuer_spki: &SubjectPublicKeyInfo,
-    ) -> Result<(), Error>;
+        algorithm: VerificationAlgorithm<'_>,
+        input: VerificationInput<'_>,
+    ) -> Result<(), VerifyError> { /* O(1) match over VerificationScheme */ }
 }
 ```
 
-`verify_signature` extracts the issuer's public key, the to-be-signed bytes, the
-signature value, and the `signatureAlgorithm`, finds the matching algorithm in
-the provider, and calls `verify_signature`. `CertificateList` (CRL) gets the same
-treatment.
+Giving each backend a distinct type also enables **compile-time capability
+safety** in M6/M7: `AwsLcProvider` and `RustCryptoProvider` implement
+`KeyGenerator<RsaKeyGen>`, `KeyGenerator<EcKeyGen>`, and
+`KeyGenerator<Ed25519KeyGen>`, whereas `RingProvider` omits
+`KeyGenerator<RsaKeyGen>` so unsupported key generation is caught at compile
+time.
 
-The **application (or CLI)** is what chooses a backend — by depending on the
+Because `aws-lc-rs` implicitly accepts SPKI DER wrappers and compressed EC
+points, `tsumiki-crypto-aws-lc-rs` explicitly validates raw key shapes before
+delegating so behavior stays consistent across backends. Its workspace
+dependency matches `rustls 0.23` (`default-features = false`, `aws-lc-sys` +
+`prebuilt-nasm`) so `aws-lc-sys` is never compiled twice in the workspace.
+
+## x509 Integration
+
+`x509` depends only on the abstraction (`tsumiki-crypto` + `tsumiki-pkix-types`)
+and accepts any `V: SignatureVerifier + ?Sized` — it never names a backend
+crate:
+
+```rust
+// in x509 — backend-agnostic (Milestone M3)
+use tsumiki_crypto::SignatureVerifier;
+use tsumiki_pkix_types::SubjectPublicKeyInfo;
+
+impl Certificate {
+    pub fn verify_signature<V: SignatureVerifier + ?Sized>(
+        &self,
+        verifier: &V,
+        issuer_spki: &SubjectPublicKeyInfo,
+    ) -> Result<VerifiedSignature, Error>;
+}
+```
+
+To avoid monomorphization bloat, `x509` outlines all non-generic preparation
+into a private helper (`prepare_verification`):
+
+1. Fail closed if `tbs_der()` is `None` (objects decoded from `Element` or
+   `serde` MUST return an explicit error and **never** fall back to re-encoding
+   parsed structs).
+2. Enforce strict outer/inner algorithm equality (`tbs.signature ==
+   outer.signature_algorithm` per RFC 5280 §4.1.1.2 / §5.1.1.2).
+3. Parse `(issuer_spki.algorithm(), self.signature_algorithm())` into
+   `VerificationAlgorithm` and build `VerificationInput` via
+   `TryFrom<&BitString>` (enforcing `unused_bits == 0` on both
+   `subject_public_key` and `signature_value`).
+4. Delegate to `verifier.verify(alg, input)` and return a lightweight
+   `VerifiedSignature` witness (constructed only inside `tsumiki-x509`; no
+   `#[must_use]` on the witness itself so `cert.verify_signature(...)?;`
+   produces no warnings while M5 `VerifiedChain` and CLI output can consume the
+   verified scheme). `CertificateList` (CRL) gets the same treatment.
+
+Stateful higher-level types in M5 (such as `CertValidator`) store
+`Arc<dyn SignatureVerifier>` internally so generic parameters do not leak
+throughout application code.
+
+The **application (or CLI)** chooses a backend by depending on the
 corresponding backend crate and passing its `DEFAULT_PROVIDER`:
 
 ```rust
@@ -201,25 +428,31 @@ use tsumiki_crypto_aws_lc_rs::DEFAULT_PROVIDER;
 cert.verify_signature(&DEFAULT_PROVIDER, &issuer_spki)?;
 ```
 
-### Swapping the backend
+### Swapping & Composing Backends
 
-Because `x509` only knows the `Provider` abstraction, swapping backends is a
-change **at the call site only** — `x509` and `tsumiki-crypto` are untouched:
+Because `x509` only knows `SignatureVerifier`, swapping or composing backends
+is a change **at the call site only** — `x509` and `tsumiki-crypto` are
+untouched:
 
 ```rust
-use tsumiki_crypto_ring::DEFAULT_PROVIDER;         // ring
-// or
-use tsumiki_crypto_rustcrypto::DEFAULT_PROVIDER;   // pure Rust
-cert.verify_signature(&DEFAULT_PROVIDER, &issuer_spki)?;
+// Swap backend at the call site:
+cert.verify_signature(&tsumiki_crypto_ring::DEFAULT_PROVIDER, &issuer_spki)?;       // ring (future)
+cert.verify_signature(&tsumiki_crypto_rustcrypto::DEFAULT_PROVIDER, &issuer_spki)?; // pure Rust (future)
+
+// Immutable policy restriction + custom HSM/PQC fallback (zero-allocation fallback):
+use tsumiki_crypto::{SignatureVerifierExt, VerificationAlgorithm, VerificationScheme};
+let verifier = tsumiki_crypto_aws_lc_rs::DEFAULT_PROVIDER
+    .restrict(|alg, _| !matches!(alg, VerificationAlgorithm::Known(VerificationScheme::RsaPkcs1(_))))
+    .or_else(my_custom_hsm_verifier);
+cert.verify_signature(&verifier, &issuer_spki)?;
+
+// Runtime backend selection (e.g., CLI flag):
+let verifier: Arc<dyn SignatureVerifier> = select_backend()?;
+cert.verify_signature(&verifier, &issuer_spki)?;
 ```
 
-A custom backend works the same way: implement
-`SignatureVerificationAlgorithm`, assemble a `Provider`, and pass it in.
-
-This mirrors rustls: the core `rustls` crate does not depend on
-`rustls-aws-lc-rs`; the application selects a provider crate and injects it
-(`builder_with_provider` / `install_default`). In tsumiki, "pass a `Provider`
-argument" is that injection point.
+This mirrors rustls's dependency inversion while leveraging Rust capability
+traits, zero-cost borrowed newtypes, and algebraic composition.
 
 ## References
 
@@ -228,5 +461,14 @@ argument" is that injection point.
   `rustls-post-quantum`
 - [rustls issue #1920](https://github.com/rustls/rustls/issues/1920) — moving
   built-in providers to separate crates
+- [RFC 3279](https://datatracker.ietf.org/doc/html/rfc3279) /
+  [RFC 4055](https://datatracker.ietf.org/doc/html/rfc4055) — RSA PKCS#1 v1.5
+  key/signature algorithm identifiers and parameter handling
 - [RFC 5280](https://datatracker.ietf.org/doc/html/rfc5280) — X.509 / CRL
   signature fields (`signatureAlgorithm`, `signatureValue`)
+- [RFC 5480](https://datatracker.ietf.org/doc/html/rfc5480) /
+  [RFC 5758](https://datatracker.ietf.org/doc/html/rfc5758) /
+  [RFC 8032](https://datatracker.ietf.org/doc/html/rfc8032) /
+  [RFC 8410](https://datatracker.ietf.org/doc/html/rfc8410) — ECDSA and Ed25519
+  signatures and algorithm identifiers
+
