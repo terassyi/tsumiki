@@ -332,12 +332,15 @@ Separating `VerifyError::UnsupportedAlgorithm` from hard failures (`InvalidParam
 
 Cryptographic failure internals (e.g., RSA padding details) are always
 collapsed into `VerifyError::InvalidSignature` to avoid cryptographic oracles.
-Across all backends, algorithm-support dispatch runs first — unsupported
-algorithms MUST return `VerifyError::UnsupportedAlgorithm` even when key or
-signature bytes are malformed (preserving safe fallback precedence). For
-**supported** algorithms, syntactic/shape/key-size policy violations (SPKI DER
-wrappers, compressed/hybrid EC points, wrong key lengths, out-of-range RSA
-moduli or invalid/oversized exponents) MUST return
+Inside `SignatureVerifier::verify`, algorithm-support dispatch runs before
+backend key/signature format checks — unsupported algorithms MUST return
+`VerifyError::UnsupportedAlgorithm` even when the constructed
+`VerificationInput` contains key or signature bytes that fail backend format or
+length validation (empty slices and non-octet-aligned `BIT STRING`s are
+rejected earlier during `SubjectPublicKeyBytes` / `SignatureBytes`
+construction). For **supported** algorithms, syntactic/shape/key-size policy
+violations (SPKI DER wrappers, compressed/hybrid EC points, wrong key lengths,
+out-of-range RSA moduli or invalid/oversized exponents) MUST return
 `VerifyError::InvalidPublicKey`, whereas mathematically invalid keys detected
 only inside the underlying crypto primitive (e.g., off-curve EC points or P-521
 out-of-field coordinates where `aws-lc-rs` returns a single opaque error) MAY
