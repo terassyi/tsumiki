@@ -1,51 +1,74 @@
 //! ECDSA signature verification (RFC 5480 / RFC 5758) backed by `aws-lc-rs`.
 
 use aws_lc_rs::signature;
-use tsumiki_crypto::{DigestAlgorithm, EcCurve, VerificationInput, VerifyError};
+use tsumiki_crypto::{
+    DigestAlgorithm, EcCurve, SubjectPublicKeyBytes, VerificationInput, VerifyError,
+};
 
 const SEC1_UNCOMPRESSED_TAG: u8 = 0x04;
 const P256_UNCOMPRESSED_POINT_LEN: usize = 65; // 0x04 || X (32B) || Y (32B)
 
-/// Dispatches matched-strength ECDSA verification for supported NIST curves.
-///
-/// Cross-hash pairings (e.g., P-256 with SHA-384) and curves not yet enabled
-/// return [`VerifyError::UnsupportedAlgorithm`].
-pub(crate) fn verify(
+/// Matched-strength ECDSA verifier bound to a supported NIST curve and digest.
+#[derive(Clone, Copy)]
+pub(crate) struct EcdsaVerifier {
     curve: EcCurve,
-    digest: DigestAlgorithm,
-    input: VerificationInput<'_>,
-) -> Result<(), VerifyError> {
-    match (curve, digest) {
-        (EcCurve::P256, DigestAlgorithm::Sha256) => verify_uncompressed(
-            &signature::ECDSA_P256_SHA256_ASN1,
-            P256_UNCOMPRESSED_POINT_LEN,
-            input,
-        ),
-        _ => Err(VerifyError::UnsupportedAlgorithm),
+    alg: &'static signature::EcdsaVerificationAlgorithm,
+}
+
+impl TryFrom<(EcCurve, DigestAlgorithm)> for EcdsaVerifier {
+    type Error = VerifyError;
+
+    fn try_from((curve, digest): (EcCurve, DigestAlgorithm)) -> Result<Self, Self::Error> {
+        match (curve, digest) {
+            (EcCurve::P256, DigestAlgorithm::Sha256) => Ok(Self {
+                curve,
+                alg: &signature::ECDSA_P256_SHA256_ASN1,
+            }),
+            _ => Err(VerifyError::UnsupportedAlgorithm),
+        }
     }
 }
 
-/// Verifies an ASN.1 DER `Ecdsa-Sig-Value` signature against an uncompressed
-/// SEC1 public key point (`0x04 || X || Y`).
-///
-/// Enforces exact uncompressed SEC1 framing before delegating to `aws-lc-rs`
-/// so that compressed (`0x02`/`0x03`), hybrid (`0x06`/`0x07`), and full SPKI
-/// DER keys (which `aws-lc-rs` otherwise accepts implicitly) are rejected with
-/// [`VerifyError::InvalidPublicKey`]. Both low-`s` and high-`s` DER signatures
-/// are accepted for X.509 CA interoperability.
-fn verify_uncompressed(
-    alg: &'static signature::EcdsaVerificationAlgorithm,
-    expected_key_len: usize,
-    input: VerificationInput<'_>,
-) -> Result<(), VerifyError> {
-    let public_key = input.public_key().as_bytes();
-    if public_key.len() != expected_key_len || public_key.first() != Some(&SEC1_UNCOMPRESSED_TAG) {
-        return Err(VerifyError::InvalidPublicKey);
-    }
+impl EcdsaVerifier {
+    /// Verifies an ASN.1 DER `Ecdsa-Sig-Value` signature (accepting both low-`s`
+    /// and high-`s`) against a validated uncompressed SEC1 public key point.
+    pub(crate) fn verify(self, input: VerificationInput<'_>) -> Result<(), VerifyError> {
+        let public_key = UncompressedSec1Key::try_from((self.curve, input.public_key()))?;
 
-    signature::UnparsedPublicKey::new(alg, public_key)
-        .verify(input.tbs().as_bytes(), input.signature().as_bytes())
-        .map_err(|_| VerifyError::InvalidSignature)
+        signature::UnparsedPublicKey::new(self.alg, public_key.as_ref())
+            .verify(input.tbs().as_bytes(), input.signature().as_bytes())
+            .map_err(|_| VerifyError::InvalidSignature)
+    }
+}
+
+/// Validated uncompressed SEC1 EC public key point (`0x04 || X || Y`).
+///
+/// Rejects compressed (`0x02`/`0x03`), hybrid (`0x06`/`0x07`), wrong-length,
+/// and full SPKI DER keys (which `aws-lc-rs` otherwise accepts implicitly)
+/// with [`VerifyError::InvalidPublicKey`].
+struct UncompressedSec1Key<'a>(&'a [u8]);
+
+impl AsRef<[u8]> for UncompressedSec1Key<'_> {
+    fn as_ref(&self) -> &[u8] {
+        self.0
+    }
+}
+
+impl<'a> TryFrom<(EcCurve, SubjectPublicKeyBytes<'a>)> for UncompressedSec1Key<'a> {
+    type Error = VerifyError;
+
+    fn try_from((curve, bytes): (EcCurve, SubjectPublicKeyBytes<'a>)) -> Result<Self, Self::Error> {
+        let expected_len = match curve {
+            EcCurve::P256 => P256_UNCOMPRESSED_POINT_LEN,
+            _ => return Err(VerifyError::UnsupportedAlgorithm),
+        };
+        let raw = bytes.as_bytes();
+        if raw.len() == expected_len && raw.first() == Some(&SEC1_UNCOMPRESSED_TAG) {
+            Ok(Self(raw))
+        } else {
+            Err(VerifyError::InvalidPublicKey)
+        }
+    }
 }
 
 #[cfg(test)]

@@ -73,9 +73,11 @@ impl SignatureVerifier for AwsLcProvider {
         input: VerificationInput<'_>,
     ) -> Result<(), VerifyError> {
         match algorithm {
-            VerificationAlgorithm::Known(VerificationScheme::Ed25519) => ed25519::verify(input),
+            VerificationAlgorithm::Known(VerificationScheme::Ed25519) => {
+                ed25519::Ed25519Verifier.verify(input)
+            }
             VerificationAlgorithm::Known(VerificationScheme::Ecdsa { curve, digest }) => {
-                ecdsa::verify(curve, digest, input)
+                ecdsa::EcdsaVerifier::try_from((curve, digest))?.verify(input)
             }
             VerificationAlgorithm::Known(_) | VerificationAlgorithm::Custom { .. } => {
                 Err(VerifyError::UnsupportedAlgorithm)
