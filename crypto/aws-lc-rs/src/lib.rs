@@ -26,10 +26,12 @@ use tsumiki_crypto::{
 ///   malleable scalars (`S >= L`) per RFC 8032 §5.1.7 but does not reject
 ///   small-order public keys when the cofactorless equation holds
 ///   (e.g., `A = identity, R = identity, S = 0`).
-/// - **ECDSA (P-256 + SHA-256)**: enforces uncompressed SEC1 points
-///   (`0x04 || X || Y`, 65 bytes; rejecting compressed, hybrid, and SPKI DER
-///   keys with [`VerifyError::InvalidPublicKey`]) and verifies strict ASN.1 DER
-///   `Ecdsa-Sig-Value` signatures (accepting both low-`s` and high-`s`).
+/// - **ECDSA (P-256 + SHA-256 / P-384 + SHA-384 / P-521 + SHA-512)**: enforces
+///   uncompressed SEC1 points (`0x04 || X || Y`, 65 / 97 / 133 bytes; rejecting
+///   compressed, hybrid, and SPKI DER keys with [`VerifyError::InvalidPublicKey`])
+///   and verifies strict ASN.1 DER `Ecdsa-Sig-Value` signatures (accepting both
+///   low-`s` and high-`s`). Cross-hash curve/digest pairings return
+///   [`VerifyError::UnsupportedAlgorithm`].
 /// - **RSA PKCS#1 v1.5 (SHA-256 / SHA-384 / SHA-512)**: enforces raw PKCS#1
 ///   `RSAPublicKey` DER (`2048..=8192`-bit odd modulus and `2..=33`-bit odd
 ///   public exponent; rejecting SPKI DER wrappers and
@@ -97,13 +99,10 @@ impl SignatureVerifier for AwsLcProvider {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rstest::rstest;
     use std::collections::HashSet;
     use std::str::FromStr;
     use tsumiki_asn1::ObjectIdentifier;
-    use tsumiki_crypto::{
-        DigestAlgorithm, EcCurve, SignatureBytes, SubjectPublicKeyBytes, TbsBytes,
-    };
+    use tsumiki_crypto::{SignatureBytes, SubjectPublicKeyBytes, TbsBytes};
     use tsumiki_pkix_types::AlgorithmIdentifier;
 
     fn sample_input() -> VerificationInput<'static> {
@@ -130,16 +129,6 @@ mod tests {
         };
         assert_eq!(
             dyn_verifier.verify(custom, sample_input()),
-            Err(VerifyError::UnsupportedAlgorithm)
-        );
-    }
-
-    #[rstest]
-    #[case(VerificationScheme::Ecdsa { curve: EcCurve::P384, digest: DigestAlgorithm::Sha384 })]
-    #[case(VerificationScheme::Ecdsa { curve: EcCurve::P521, digest: DigestAlgorithm::Sha512 })]
-    fn unimplemented_schemes_return_unsupported(#[case] scheme: VerificationScheme) {
-        assert_eq!(
-            DEFAULT_PROVIDER.verify(VerificationAlgorithm::from(scheme), sample_input()),
             Err(VerifyError::UnsupportedAlgorithm)
         );
     }

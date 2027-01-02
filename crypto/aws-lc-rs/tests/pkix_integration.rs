@@ -29,7 +29,7 @@ const ED25519_SIG: &str = "\
     5fb8821590a33bacc61e39701cf9b46bd25bf5f0595bbe24655141438e7a100b";
 
 // RFC 6979 §A.2.5 (NIST P-256, SHA-256, msg = b"sample") wrapped in RFC 5480 SPKI DER (91 bytes)
-const P256_MSG: &[u8] = b"sample";
+const ECDSA_MSG: &[u8] = b"sample";
 const P256_SPKI_DER: &str = "\
     3059301306072a8648ce3d020106082a8648ce3d030107034200\
     0460fed4ba255a9d31c961eb74c6356d68c049b8923b61fa6ce669622e60f29fb6\
@@ -40,6 +40,46 @@ const P256_SIG_HIGH_S: &str = "\
 const P256_SIG_LOW_S: &str = "\
     3045022100efd48b2aacb6a8fd1140dd9cd45e81d69d2c877b56aaf991c34d0ea84eaf3716\
     02200834e36ad29a83bf2bc9385e491d6099c8fdf9d1ed67aa7ea5f51f93782857a9";
+
+// OpenSSL NIST P-384 (SHA-384, msg = b"sample") wrapped in RFC 5480 SPKI DER (120 bytes)
+const P384_SPKI_DER: &str = "\
+    3076301006072a8648ce3d020106052b81040022036200\
+    041fa33c4cf05727021df7e2aa08be13b9cbfcff29c9401f8c241705dfd1a564\
+    b1501bdd4881213d696e16dde364649ca1a4a48d502e6e010bb25518678196c2\
+    3734a8678d66b17b3a168a677423d7c8c85ad45b3d1ea53887e4cc9c51380baa5f";
+const P384_SIG_HIGH_S: &str = "\
+    306502304da7cef067c206de18d9f3916ad8a470e886f726628ca3987c1fbec5\
+    6aef41084585a65d47b97f63eed126fc333da4f9\
+    023100bf59b81ab25f4a4c04767aa7d312c090a3ff03801535e6550014c70af8\
+    753f3dc6b0f49f5300598b32ff1a5c81fa5cd3";
+const P384_SIG_LOW_S: &str = "\
+    306402304da7cef067c206de18d9f3916ad8a470e886f726628ca3987c1fbec5\
+    6aef41084585a65d47b97f63eed126fc333da4f9\
+    023040a647e54da0b5b3fb8985582ced3f6f5c00fc7feaca19aac74e8676fbc1\
+    eea191691912f5b04defb9ecff0e4acacca0";
+
+// OpenSSL NIST P-521 (SHA-512, msg = b"sample") wrapped in RFC 5480 SPKI DER (158 bytes)
+const P521_SPKI_DER: &str = "\
+    30819b301006072a8648ce3d020106052b8104002303818600\
+    0401ab86618b62c8be37e40c9abcf19d187d0711beed34effbb04f71f534a67e\
+    b9b3e3ea590e7bac21bd0bb2d7abd4db1a23df4998791915f05df8b8071f688d\
+    46a28f00b9b50501176f9aae9fb1ece3f52d0cd41549f2c9cd003f5b4d3802b7\
+    1b0b521d1459ab3cafeee8d0273e36809f7a0e7175e8b9efae1e07115b31f518\
+    aac231e933";
+const P521_SIG_HIGH_S: &str = "\
+    3081880242013d0aad9e24e270a4578363f7df4771bbeff4a9cb6fedd72a4bf0\
+    85839aba5c83a799ba9289979be3936b925c14af0b5bbf6df666369a996d0a60\
+    e2d9362125fae7\
+    0242010e01d8a6bbed7b2ae77308a7d597b74fa3a0656409faadab9f33111159\
+    57e5925062a5ab743e7964d0474d1c203dfa87490a271851777364969b1c5d8b\
+    7abe12e4";
+const P521_SIG_LOW_S: &str = "\
+    3081880242013d0aad9e24e270a4578363f7df4771bbeff4a9cb6fedd72a4bf0\
+    85839aba5c83a799ba9289979be3936b925c14af0b5bbf6df666369a996d0a60\
+    e2d9362125fae7\
+    024200f1fe2759441284d5188cf7582a6848b05c5f9a9bf605525460cceeeea6\
+    a81a6da9eee0dc0f80b6319b387ee528b90f1e87318eb1671228e31820535993\
+    167a5125";
 
 // OpenSSL RSA-2048 SHA-256/384/512 wrapped in RFC 3279 SPKI DER (294 bytes)
 const RSA_MSG: &[u8] = b"tsumiki-rsa-pkcs1-sha2-vector";
@@ -148,14 +188,38 @@ fn verify_via_pkix(
 #[case::ecdsa_p256_high_s(
     P256_SPKI_DER,
     alg_id(AlgorithmIdentifier::OID_ECDSA_WITH_SHA256, None),
-    P256_MSG,
+    ECDSA_MSG,
     P256_SIG_HIGH_S
 )]
 #[case::ecdsa_p256_low_s(
     P256_SPKI_DER,
     alg_id(AlgorithmIdentifier::OID_ECDSA_WITH_SHA256, None),
-    P256_MSG,
+    ECDSA_MSG,
     P256_SIG_LOW_S
+)]
+#[case::ecdsa_p384_high_s(
+    P384_SPKI_DER,
+    alg_id(AlgorithmIdentifier::OID_ECDSA_WITH_SHA384, None),
+    ECDSA_MSG,
+    P384_SIG_HIGH_S
+)]
+#[case::ecdsa_p384_low_s(
+    P384_SPKI_DER,
+    alg_id(AlgorithmIdentifier::OID_ECDSA_WITH_SHA384, None),
+    ECDSA_MSG,
+    P384_SIG_LOW_S
+)]
+#[case::ecdsa_p521_high_s(
+    P521_SPKI_DER,
+    alg_id(AlgorithmIdentifier::OID_ECDSA_WITH_SHA512, None),
+    ECDSA_MSG,
+    P521_SIG_HIGH_S
+)]
+#[case::ecdsa_p521_low_s(
+    P521_SPKI_DER,
+    alg_id(AlgorithmIdentifier::OID_ECDSA_WITH_SHA512, None),
+    ECDSA_MSG,
+    P521_SIG_LOW_S
 )]
 #[case::rsa2048_sha256(
     RSA2048_SPKI_DER,
@@ -319,7 +383,7 @@ fn parse_stage1_and_stage2_fail_closed_before_provider(
     alg_id(AlgorithmIdentifier::OID_ECDSA_WITH_SHA256, None)
 )]
 #[case::unknown_oids(alg_id("1.2.3.4", None), alg_id("1.2.3.5", None))]
-// Unsupported Known schemes (cross-hash & not-yet-enabled curves/digests) with malformed 1-byte key & sig
+// Unsupported Known schemes (cross-hash ECDSA pairings) with malformed 1-byte key & sig
 #[case::ec_p256_sha384(
     ec_pk_alg(NamedCurve::Secp256r1.oid_str()),
     alg_id(AlgorithmIdentifier::OID_ECDSA_WITH_SHA384, None),
@@ -328,13 +392,21 @@ fn parse_stage1_and_stage2_fail_closed_before_provider(
     ec_pk_alg(NamedCurve::Secp256r1.oid_str()),
     alg_id(AlgorithmIdentifier::OID_ECDSA_WITH_SHA512, None),
 )]
-#[case::ec_p384_sha384(
+#[case::ec_p384_sha256(
     ec_pk_alg(NamedCurve::Secp384r1.oid_str()),
-    alg_id(AlgorithmIdentifier::OID_ECDSA_WITH_SHA384, None),
+    alg_id(AlgorithmIdentifier::OID_ECDSA_WITH_SHA256, None),
 )]
-#[case::ec_p521_sha512(
-    ec_pk_alg(NamedCurve::Secp521r1.oid_str()),
+#[case::ec_p384_sha512(
+    ec_pk_alg(NamedCurve::Secp384r1.oid_str()),
     alg_id(AlgorithmIdentifier::OID_ECDSA_WITH_SHA512, None),
+)]
+#[case::ec_p521_sha256(
+    ec_pk_alg(NamedCurve::Secp521r1.oid_str()),
+    alg_id(AlgorithmIdentifier::OID_ECDSA_WITH_SHA256, None),
+)]
+#[case::ec_p521_sha384(
+    ec_pk_alg(NamedCurve::Secp521r1.oid_str()),
+    alg_id(AlgorithmIdentifier::OID_ECDSA_WITH_SHA384, None),
 )]
 fn unsupported_algorithm_takes_precedence_over_malformed_key_and_sig(
     #[case] pk_alg: AlgorithmIdentifier,
