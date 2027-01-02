@@ -30,10 +30,10 @@ use tsumiki_crypto::{
 ///   (`0x04 || X || Y`, 65 bytes; rejecting compressed, hybrid, and SPKI DER
 ///   keys with [`VerifyError::InvalidPublicKey`]) and verifies strict ASN.1 DER
 ///   `Ecdsa-Sig-Value` signatures (accepting both low-`s` and high-`s`).
-/// - **RSA PKCS#1 v1.5 (SHA-256)**: enforces raw PKCS#1 `RSAPublicKey` DER
-///   (`2048..=8192`-bit odd modulus and `2..=33`-bit odd public exponent;
-///   rejecting SPKI DER wrappers and undersized/oversized/malformed keys with
-///   [`VerifyError::InvalidPublicKey`]).
+/// - **RSA PKCS#1 v1.5 (SHA-256 / SHA-384 / SHA-512)**: enforces raw PKCS#1
+///   `RSAPublicKey` DER (`2048..=8192`-bit odd modulus and `2..=33`-bit odd
+///   public exponent; rejecting SPKI DER wrappers and
+///   undersized/oversized/malformed keys with [`VerifyError::InvalidPublicKey`]).
 ///
 /// # Example
 ///
@@ -135,8 +135,6 @@ mod tests {
     }
 
     #[rstest]
-    #[case(VerificationScheme::RsaPkcs1(DigestAlgorithm::Sha384))]
-    #[case(VerificationScheme::RsaPkcs1(DigestAlgorithm::Sha512))]
     #[case(VerificationScheme::Ecdsa { curve: EcCurve::P384, digest: DigestAlgorithm::Sha384 })]
     #[case(VerificationScheme::Ecdsa { curve: EcCurve::P521, digest: DigestAlgorithm::Sha512 })]
     fn unimplemented_schemes_return_unsupported(#[case] scheme: VerificationScheme) {
