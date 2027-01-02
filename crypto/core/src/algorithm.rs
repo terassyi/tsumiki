@@ -179,34 +179,34 @@ impl<'a> VerificationAlgorithm<'a> {
         public_key_alg: &'a AlgorithmIdentifier,
         signature_alg: &'a AlgorithmIdentifier,
     ) -> Result<Self, VerifyError> {
-        let key_alg = ParsedPublicKeyAlg::try_from(public_key_alg)?;
-        let sig_alg = ParsedSignatureAlg::try_from(signature_alg)?;
+        let key_alg = PublicKeyAlgorithm::try_from(public_key_alg)?;
+        let sig_alg = SignatureAlgorithm::try_from(signature_alg)?;
 
         match (key_alg, sig_alg) {
-            (ParsedPublicKeyAlg::Rsa, ParsedSignatureAlg::RsaPkcs1(digest)) => {
+            (PublicKeyAlgorithm::Rsa, SignatureAlgorithm::RsaPkcs1(digest)) => {
                 Ok(Self::Known(VerificationScheme::RsaPkcs1(digest)))
             }
-            (ParsedPublicKeyAlg::Ec(Some(curve)), ParsedSignatureAlg::Ecdsa(digest)) => {
+            (PublicKeyAlgorithm::Ec(Some(curve)), SignatureAlgorithm::Ecdsa(digest)) => {
                 Ok(Self::Known(VerificationScheme::Ecdsa { curve, digest }))
             }
-            (ParsedPublicKeyAlg::Ed25519, ParsedSignatureAlg::Ed25519) => {
+            (PublicKeyAlgorithm::Ed25519, SignatureAlgorithm::Ed25519) => {
                 Ok(Self::Known(VerificationScheme::Ed25519))
             }
             (
-                ParsedPublicKeyAlg::Rsa,
-                ParsedSignatureAlg::Ecdsa(_) | ParsedSignatureAlg::Ed25519,
+                PublicKeyAlgorithm::Rsa,
+                SignatureAlgorithm::Ecdsa(_) | SignatureAlgorithm::Ed25519,
             )
             | (
-                ParsedPublicKeyAlg::Ec(_),
-                ParsedSignatureAlg::RsaPkcs1(_) | ParsedSignatureAlg::Ed25519,
+                PublicKeyAlgorithm::Ec(_),
+                SignatureAlgorithm::RsaPkcs1(_) | SignatureAlgorithm::Ed25519,
             )
             | (
-                ParsedPublicKeyAlg::Ed25519,
-                ParsedSignatureAlg::RsaPkcs1(_) | ParsedSignatureAlg::Ecdsa(_),
+                PublicKeyAlgorithm::Ed25519,
+                SignatureAlgorithm::RsaPkcs1(_) | SignatureAlgorithm::Ecdsa(_),
             ) => Err(VerifyError::InvalidParameters),
-            (ParsedPublicKeyAlg::Ec(None), ParsedSignatureAlg::Ecdsa(_))
-            | (ParsedPublicKeyAlg::Custom, _)
-            | (_, ParsedSignatureAlg::Custom) => Ok(Self::Custom {
+            (PublicKeyAlgorithm::Ec(None), SignatureAlgorithm::Ecdsa(_))
+            | (PublicKeyAlgorithm::Custom, _)
+            | (_, SignatureAlgorithm::Custom) => Ok(Self::Custom {
                 public_key_alg,
                 signature_alg,
             }),
@@ -242,7 +242,7 @@ impl fmt::Display for VerificationAlgorithm<'_> {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum ParsedPublicKeyAlg {
+enum PublicKeyAlgorithm {
     Rsa,
     /// `Some(curve)` for NIST P-256/384/521; `None` for any other valid `namedCurve` OID.
     Ec(Option<EcCurve>),
@@ -251,7 +251,7 @@ enum ParsedPublicKeyAlg {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum ParsedSignatureAlg {
+enum SignatureAlgorithm {
     RsaPkcs1(DigestAlgorithm),
     Ecdsa(DigestAlgorithm),
     Ed25519,
@@ -284,7 +284,7 @@ fn parse_ec_public_key_params(alg: &AlgorithmIdentifier) -> Result<Option<EcCurv
     }
 }
 
-impl TryFrom<&AlgorithmIdentifier> for ParsedPublicKeyAlg {
+impl TryFrom<&AlgorithmIdentifier> for PublicKeyAlgorithm {
     type Error = VerifyError;
 
     fn try_from(alg: &AlgorithmIdentifier) -> Result<Self, Self::Error> {
@@ -306,7 +306,7 @@ impl TryFrom<&AlgorithmIdentifier> for ParsedPublicKeyAlg {
     }
 }
 
-impl TryFrom<&AlgorithmIdentifier> for ParsedSignatureAlg {
+impl TryFrom<&AlgorithmIdentifier> for SignatureAlgorithm {
     type Error = VerifyError;
 
     fn try_from(alg: &AlgorithmIdentifier) -> Result<Self, Self::Error> {
