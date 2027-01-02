@@ -1095,6 +1095,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "tsumiki-crypto-aws-lc-rs"
+version = "0.1.0"
+dependencies = [
+ "aws-lc-rs",
+ "rstest",
+ "tsumiki-asn1",
+ "tsumiki-crypto",
+ "tsumiki-pkix-types",
+]
+
+[[package]]
 name = "tsumiki-der"
 version = "0.1.0"
 dependencies = [

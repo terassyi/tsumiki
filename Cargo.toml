@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["asn1", "cli", "crypto/core", "der", "examples", "pem", "pkcs", "pkix-types", "tsumiki", "x509"]
+members = ["asn1", "cli", "crypto/aws-lc-rs", "crypto/core", "der", "examples", "pem", "pkcs", "pkix-types", "tsumiki", "x509"]
 
 [workspace.package]
 authors = ["terassyi"]
@@ -12,6 +12,7 @@ keywords = ["x509", "certificate", "asn1", "der", "pem"]
 categories = ["cryptography", "parser-implementations"]
 
 [workspace.dependencies]
+aws-lc-rs = { version = "1.18", default-features = false, features = ["aws-lc-sys", "prebuilt-nasm"] }
 chrono = { version = "0.4", features = ["serde"] }
 thiserror = "2.0"
 rstest = "0.26"
