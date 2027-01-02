@@ -1,16 +1,12 @@
 //! Ed25519 signature verification (RFC 8032 / RFC 8410) backed by `aws-lc-rs`.
 
 use aws_lc_rs::signature;
-use tsumiki_crypto::{VerificationInput, VerifyError};
+use tsumiki_crypto::{SignatureBytes, SubjectPublicKeyBytes, VerificationInput, VerifyError};
 
 const ED25519_PUBLIC_KEY_LEN: usize = 32;
 const ED25519_SIGNATURE_LEN: usize = 64;
 
-/// Verifies a raw 32-byte Ed25519 public key and 64-byte signature.
-///
-/// Enforces exact raw lengths before delegating to `aws-lc-rs` so that
-/// full SPKI DER wrappers (which `aws-lc-rs` otherwise accepts implicitly)
-/// are rejected with [`VerifyError::InvalidPublicKey`].
+/// Ed25519 verifier backed by `aws-lc-rs`.
 ///
 /// # Backend Semantics (RFC 8032 §5.1.7)
 ///
@@ -19,20 +15,64 @@ const ED25519_SIGNATURE_LEN: usize = 64;
 /// small-order public keys when the cofactorless equation is satisfied
 /// (for example, `A = identity, R = identity, S = 0` verifies as `Ok(())`
 /// for any message, whereas `A = identity, R = order-4, S = 0` is rejected).
-pub(crate) fn verify(input: VerificationInput<'_>) -> Result<(), VerifyError> {
-    let public_key = input.public_key().as_bytes();
-    if public_key.len() != ED25519_PUBLIC_KEY_LEN {
-        return Err(VerifyError::InvalidPublicKey);
-    }
+#[derive(Clone, Copy)]
+pub(crate) struct Ed25519Verifier;
 
-    let signature = input.signature().as_bytes();
-    if signature.len() != ED25519_SIGNATURE_LEN {
-        return Err(VerifyError::InvalidSignature);
-    }
+impl Ed25519Verifier {
+    /// Verifies a raw 32-byte Ed25519 public key and 64-byte signature.
+    pub(crate) fn verify(self, input: VerificationInput<'_>) -> Result<(), VerifyError> {
+        let public_key = RawEd25519PublicKey::try_from(input.public_key())?;
+        let signature = RawEd25519Signature::try_from(input.signature())?;
 
-    signature::UnparsedPublicKey::new(&signature::ED25519, public_key)
-        .verify(input.tbs().as_bytes(), signature)
-        .map_err(|_| VerifyError::InvalidSignature)
+        signature::UnparsedPublicKey::new(&signature::ED25519, public_key.as_ref())
+            .verify(input.tbs().as_bytes(), signature.as_ref())
+            .map_err(|_| VerifyError::InvalidSignature)
+    }
+}
+
+/// Validated raw 32-byte Ed25519 public key.
+///
+/// Rejects full SPKI DER wrappers (which `aws-lc-rs` otherwise accepts
+/// implicitly) and wrong lengths with [`VerifyError::InvalidPublicKey`].
+struct RawEd25519PublicKey<'a>(&'a [u8; ED25519_PUBLIC_KEY_LEN]);
+
+impl AsRef<[u8]> for RawEd25519PublicKey<'_> {
+    fn as_ref(&self) -> &[u8] {
+        self.0
+    }
+}
+
+impl<'a> TryFrom<SubjectPublicKeyBytes<'a>> for RawEd25519PublicKey<'a> {
+    type Error = VerifyError;
+
+    fn try_from(bytes: SubjectPublicKeyBytes<'a>) -> Result<Self, Self::Error> {
+        bytes
+            .as_bytes()
+            .try_into()
+            .map(Self)
+            .map_err(|_| VerifyError::InvalidPublicKey)
+    }
+}
+
+/// Validated raw 64-byte Ed25519 signature.
+struct RawEd25519Signature<'a>(&'a [u8; ED25519_SIGNATURE_LEN]);
+
+impl AsRef<[u8]> for RawEd25519Signature<'_> {
+    fn as_ref(&self) -> &[u8] {
+        self.0
+    }
+}
+
+impl<'a> TryFrom<SignatureBytes<'a>> for RawEd25519Signature<'a> {
+    type Error = VerifyError;
+
+    fn try_from(bytes: SignatureBytes<'a>) -> Result<Self, Self::Error> {
+        bytes
+            .as_bytes()
+            .try_into()
+            .map(Self)
+            .map_err(|_| VerifyError::InvalidSignature)
+    }
 }
 
 #[cfg(test)]
