@@ -6,11 +6,13 @@ This document describes the architecture and design of tsumiki.
 
 ```text
 tsumiki (core traits)
-    |
-    v
-   pem -----> der -----> asn1 -----> pkix-types -----> x509
-                           \                      /       \
-                            -------> pkcs -------/         cli
+   |
+   v
+  pem --> der --> asn1 --> pkix-types --> x509 --> cli
+                     \         |                  /
+                      --> pkcs ----------------->+
+                               |
+                               +--> tsumiki-crypto --> tsumiki-crypto-aws-lc-rs
 ```
 
 ### Dependency Flow
@@ -19,14 +21,15 @@ tsumiki (core traits)
 2. **pem**: Converts PEM text to raw bytes ([RFC 7468](https://datatracker.ietf.org/doc/html/rfc7468))
 3. **der**: Parses DER-encoded bytes into TLV (Tag-Length-Value) structures ([ITU-T X.690](https://www.itu.int/rec/T-REC-X.690))
 4. **asn1**: Represents ASN.1 objects as structured `Element` types ([ITU-T X.680](https://www.itu.int/rec/T-REC-X.680))
-5. **pkix-types**: PKIX structures shared between X.509 and PKCS ([RFC 5280](https://datatracker.ietf.org/doc/html/rfc5280), [RFC 3279](https://datatracker.ietf.org/doc/html/rfc3279), [RFC 5480](https://datatracker.ietf.org/doc/html/rfc5480))
-6. **x509**: X.509 certificate structures ([RFC 5280](https://datatracker.ietf.org/doc/html/rfc5280))
-7. **pkcs**: PKCS key formats
+5. **pkix-types**: PKIX structures shared across X.509, PKCS, and crypto ([RFC 5280](https://datatracker.ietf.org/doc/html/rfc5280), [RFC 3279](https://datatracker.ietf.org/doc/html/rfc3279), [RFC 5480](https://datatracker.ietf.org/doc/html/rfc5480))
+6. **tsumiki-crypto** (`crypto/core/`): Zero-crypto-dep verification abstractions (`VerificationScheme`, `VerificationAlgorithm`, `VerificationInput`, `VerifyError`, `SignatureVerifier`). Concrete backends such as **tsumiki-crypto-aws-lc-rs** (`crypto/aws-lc-rs/`) depend on `tsumiki-crypto` and their underlying crypto library; higher-level crates (`x509`) never depend on a concrete backend crate. See [crypto_backend.md](./crypto_backend.md).
+7. **x509**: X.509 certificate and CRL structures ([RFC 5280](https://datatracker.ietf.org/doc/html/rfc5280))
+8. **pkcs**: PKCS key formats
    - PKCS#1: RSA key format ([RFC 8017](https://datatracker.ietf.org/doc/html/rfc8017))
    - PKCS#8: Generic private key format ([RFC 5958](https://datatracker.ietf.org/doc/html/rfc5958))
    - PKCS#9: Attributes ([RFC 2985](https://datatracker.ietf.org/doc/html/rfc2985))
    - SEC1: EC private key format ([RFC 5915](https://datatracker.ietf.org/doc/html/rfc5915))
-8. **cli**: Command-line tool
+9. **cli**: Command-line tool
 
 ## Core Traits
 
@@ -174,6 +177,14 @@ Examples:
 Supported parameter types (defined in [RFC 3279](https://datatracker.ietf.org/doc/html/rfc3279) and [RFC 5480](https://datatracker.ietf.org/doc/html/rfc5480)):
 - **EC Named Curves** ([RFC 5480 Section 2.1.1](https://datatracker.ietf.org/doc/html/rfc5480#section-2.1.1)): secp256r1, secp384r1, secp521r1, etc.
 - **DSA Parameters** ([RFC 3279 Section 2.3.2](https://datatracker.ietf.org/doc/html/rfc3279#section-2.3.2)): p, q, g values
+
+### tsumiki-crypto & Backend Crates
+
+Pluggable signature verification layer split across sibling crates under `crypto/`:
+- **`tsumiki-crypto`** (`crypto/core/`): Zero cryptographic library dependencies. Defines the parse-once Open-Closed algorithm ADT (`VerificationScheme` / `VerificationAlgorithm::parse`), validated zero-cost borrowed input newtypes (`SubjectPublicKeyBytes`, `TbsBytes`, `SignatureBytes`, `VerificationInput`), the `Copy` error algebra (`VerifyError`), and the object-safe `SignatureVerifier` capability trait.
+- **`tsumiki-crypto-aws-lc-rs`** (`crypto/aws-lc-rs/`): Default `aws-lc-rs` backend exposing `AwsLcProvider` and `const DEFAULT_PROVIDER` for RSA PKCS#1 v1.5 (SHA-256/384/512), ECDSA (P-256 + SHA-256, P-384 + SHA-384, P-521 + SHA-512), and Ed25519, without exposing underlying `aws-lc-rs` types in its public API.
+
+Higher-level crates (`tsumiki-x509`) never depend on a concrete backend crate; callers inject a `SignatureVerifier` at the application/CLI boundary. See [crypto_backend.md](./crypto_backend.md) for the full design and cross-backend contract.
 
 ### tsumiki-x509
 

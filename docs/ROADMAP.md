@@ -25,17 +25,23 @@ focuses on what comes next and why.
 ├─ CRL (Certificate Revocation List) parse and encode (RFC 5280 §5):
 │   CertificateList / TBSCertList / RevokedCertificate, CRL-specific and
 │   entry extensions, PEM `X509 CRL` label
+├─ Cryptographic backend (`tsumiki-crypto` + `tsumiki-crypto-aws-lc-rs`):
+│   `SignatureVerifier`, `VerificationAlgorithm::parse`, validated input
+│   newtypes, RSA PKCS#1 v1.5 (SHA-256/384/512), ECDSA (P-256/P-384/P-521),
+│   and Ed25519 verification
 └─ CLI: `tsumiki {cert, crl, der, asn1, pkcs} inspect`, TLS remote fetch
 
 [Next]
-└─ Milestone: Cryptographic Backend (`tsumiki-crypto`) — design finalized
-    (see docs/crypto_backend.md), tracked in Issues #106–#109
+├─ M3: Signature Verification (`Certificate` / `CertificateList` verification
+│   on top of `tsumiki-crypto`)
+└─ M4: OCSP (RFC 6960)
 ```
 
-tsumiki can now **parse, inspect, and emit CRLs** (`tsumiki crl inspect`, the
-`tsumiki_x509::crl` module), in addition to reading the `CRLDistributionPoints`
-/ `FreshestCRL` extensions out of certificates. What remains deferred is
-verifying a CRL's signature, which depends on the crypto backend milestone.
+With **M1 (CRL Support)** and **M2 (Cryptographic Backend)** shipped, tsumiki
+now provides both X.509/CRL parsing and a pluggable signature verification
+backend (`tsumiki-crypto` + `tsumiki-crypto-aws-lc-rs`). The next milestone
+(**M3**) wires `Certificate` and `CertificateList` signature verification
+directly to `SignatureVerifier` over preserved `tbs_der()` bytes.
 
 ## Milestone Roadmap
 
@@ -53,7 +59,7 @@ verifying a CRL's signature, which depends on the crypto backend milestone.
                   ┌───────────┴────────────────────┐              │
                   ▼                                ▼              │
    [Signature verification]            [Certificate signing]      │
-   ※ requires crypto backend           ※ requires crypto backend  │
+   ※ M2 verify backend shipped         ※ requires signing backend │
                   │                                │              │
                   └────────────────┬───────────────┘              │
                                    ▼                              │
@@ -79,20 +85,17 @@ verifying a CRL's signature, which depends on the crypto backend milestone.
 - **Out of scope (deferred)**: signature verification of the CRL itself,
   delta-CRL merging, indirect-CRL chain traversal.
 
-### M2. Cryptographic Backend (cross-cutting foundation)
+### M2. Cryptographic Backend (shipped)
 
-- **Scope**: Introduce `tsumiki-crypto` (`crypto/core/`) as a zero-crypto-dep
+- **Scope**: Introduced `tsumiki-crypto` (`crypto/core/`) as a zero-crypto-dep
   abstraction crate (`VerificationScheme` / `VerificationAlgorithm` Open-Closed
-  ADT, validated `VerificationInput` newtypes, `VerifyError`,
-  `SignatureVerifier` capability trait, and algebraic combinators `or_else` /
-  `restrict` / `RejectAll`) paired with per-backend sibling crates under
-  `crypto/`. M2 delivers signature verification first with the default
-  `tsumiki-crypto-aws-lc-rs` (`crypto/aws-lc-rs/`, `AwsLcProvider` /
+  ADT with strict 3-stage `parse()`, validated `VerificationInput` newtypes,
+  `VerifyError`, and `SignatureVerifier` capability trait) paired with the
+  default `tsumiki-crypto-aws-lc-rs` (`crypto/aws-lc-rs/`, `AwsLcProvider` /
   `const DEFAULT_PROVIDER`) backend covering RSA PKCS#1 v1.5 (SHA-256/384/512),
-  ECDSA (P-256/P-384/P-521), and Ed25519, plus an unpublished
-  `crypto/conformance/` test suite. Alternative `ring` and RustCrypto backend
-  crates follow separately. See [docs/crypto_backend.md](./crypto_backend.md)
-  for the full design.
+  ECDSA (P-256 + SHA-256, P-384 + SHA-384, P-521 + SHA-512), and Ed25519, plus
+  end-to-end PKIX DER integration tests. See
+  [docs/crypto_backend.md](./crypto_backend.md) for the full design.
 - **Crypto required**: This *is* the crypto layer.
 - **Tracking**: GitHub milestone
   [Cryptographic Backend](https://github.com/terassyi/tsumiki/milestone/2)
@@ -101,10 +104,11 @@ verifying a CRL's signature, which depends on the crypto backend milestone.
   [#107](https://github.com/terassyi/tsumiki/issues/107),
   [#108](https://github.com/terassyi/tsumiki/issues/108),
   [#109](https://github.com/terassyi/tsumiki/issues/109)).
-- **Why next**: Every subsequent milestone that does anything more than parse
-  (verification, signing, validation, OCSP responses, CMS, PKCS#12) depends on
-  this. Building it as a thin, well-tested skeleton early unblocks parallel
-  work on M3–M7.
+- **Out of scope (deferred)**: alternative `ring` and pure-Rust RustCrypto
+  backend crates, the shared `crypto/conformance/` test crate (to be introduced
+  when Backend #2 lands), algebraic verifier combinators (`or_else` /
+  `restrict` / `RejectAll`, deferred to M5+ per YAGNI), and signing/key-gen
+  capabilities (M6/M7).
 
 ### M3. Signature Verification
 
@@ -199,18 +203,17 @@ These topics span multiple milestones and may produce their own follow-up work:
 
 ## Proposed Short-term Sequencing
 
-With M1 (CRL Support) shipped, the recommended order is:
+With M1 (CRL Support) and M2 (Cryptographic Backend) shipped, the recommended
+order is:
 
-1. **M2 Cryptographic Backend** — narrow first cut, verify-first skeleton for
-   core algorithms (signing deferred to M6/M7). Unblocks several milestones in
-   parallel.
-2. **M3 Signature Verification** and **M4 OCSP** in parallel. M3 is small
-   once M2 exists; M4 reuses the structural learnings from M1.
-3. **M5 Certificate Validation** — synthesizes everything above into the
+1. **M3 Signature Verification** and **M4 OCSP** in parallel. M3 is small now
+   that `tsumiki-crypto` and `tsumiki-crypto-aws-lc-rs` exist; M4 reuses the
+   structural learnings from M1.
+2. **M5 Certificate Validation** — synthesizes everything above into the
    first end-to-end revocation-aware verifier.
-4. **M6 Key Generation** then **M7 Certificate Signing** — completes the
+3. **M6 Key Generation** then **M7 Certificate Signing** — completes the
    "tsumiki can mint a PKI from scratch" story.
-5. **M8 PKCS#7 / CMS** and **M9 PKCS#12** — order driven by user demand.
+4. **M8 PKCS#7 / CMS** and **M9 PKCS#12** — order driven by user demand.
 
 ### Why this order over alternatives
 
