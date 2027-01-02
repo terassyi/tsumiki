@@ -33,6 +33,9 @@ Tsumiki implements the following RFCs:
 - [RFC 5915](https://datatracker.ietf.org/doc/html/rfc5915) - SEC1: Elliptic Curve Private Key Structure
 - [RFC 5480](https://datatracker.ietf.org/doc/html/rfc5480) - Elliptic Curve Cryptography
 - [RFC 3279](https://datatracker.ietf.org/doc/html/rfc3279) - DSA, RSA, DH Algorithm Identifiers
+- [RFC 4055](https://datatracker.ietf.org/doc/html/rfc4055) - Additional Algorithms and Identifiers for RSA Cryptography (`sha256/384/512WithRSAEncryption` PKCS#1 v1.5 subset)
+- [RFC 5758](https://datatracker.ietf.org/doc/html/rfc5758) - Internet X.509 Public Key Infrastructure: Additional Algorithms and Identifiers (`ecdsa-with-SHA256/384/512` subset)
+- [RFC 8032](https://datatracker.ietf.org/doc/html/rfc8032) / [RFC 8410](https://datatracker.ietf.org/doc/html/rfc8410) - Edwards-Curve Digital Signature Algorithm (Ed25519)
 
 ## Features
 
@@ -54,6 +57,10 @@ Tsumiki implements the following RFCs:
 - [x] CRL (Certificate Revocation List) parsing and encoding (RFC 5280 §5)
   - [x] CRL-specific extensions (CRL Number, Delta CRL Indicator, Issuing Distribution Point)
   - [x] CRL entry extensions (Reason Code, Invalidity Date, Certificate Issuer)
+- [x] Pluggable cryptographic verification backend (`tsumiki-crypto` + `tsumiki-crypto-aws-lc-rs`)
+  - [x] RSA PKCS#1 v1.5 (SHA-256 / SHA-384 / SHA-512)
+  - [x] ECDSA (P-256 + SHA-256, P-384 + SHA-384, P-521 + SHA-512)
+  - [x] Ed25519
 - [x] Certificate chain handling
 - [x] ASN.1 DER parsing and encoding
 - [x] PEM format support (RFC 7468)
@@ -67,7 +74,8 @@ Tsumiki implements the following RFCs:
 
 ### Planned
 
-- [ ] Certificate validation
+- [ ] Certificate & CRL signature verification (`tsumiki-x509` integration)
+- [ ] Certificate path validation
 - [ ] Certificate signing
 - [ ] OCSP support
 - [ ] PKCS#1 / PKCS#8 / SEC1 key generation
@@ -76,12 +84,14 @@ Tsumiki implements the following RFCs:
 
 ## Crate Structure
 
-```
-tsumiki (core traits: Encoder/Decoder)
-    |
-   pem --> der --> asn1 --> pkix-types --> x509
-                      \                /      \
-                       --> pkcs ------/        cli
+```text
+tsumiki (core traits: Encoder / Decoder)
+   |
+  pem --> der --> asn1 --> pkix-types --> x509 --> cli
+                                |                  ^
+                                +--> pkcs ---------+
+                                |
+                                +--> tsumiki-crypto --> tsumiki-crypto-aws-lc-rs
 ```
 
 | Crate | Description | crates.io | docs.rs |
@@ -90,8 +100,10 @@ tsumiki (core traits: Encoder/Decoder)
 | `tsumiki-pem` | PEM format handling (RFC 7468) | [![crates.io](https://img.shields.io/crates/v/tsumiki-pem.svg)](https://crates.io/crates/tsumiki-pem) | [![docs.rs](https://docs.rs/tsumiki-pem/badge.svg)](https://docs.rs/tsumiki-pem) |
 | `tsumiki-der` | DER (Distinguished Encoding Rules) parsing | [![crates.io](https://img.shields.io/crates/v/tsumiki-der.svg)](https://crates.io/crates/tsumiki-der) | [![docs.rs](https://docs.rs/tsumiki-der/badge.svg)](https://docs.rs/tsumiki-der) |
 | `tsumiki-asn1` | ASN.1 object representation | [![crates.io](https://img.shields.io/crates/v/tsumiki-asn1.svg)](https://crates.io/crates/tsumiki-asn1) | [![docs.rs](https://docs.rs/tsumiki-asn1/badge.svg)](https://docs.rs/tsumiki-asn1) |
-| `tsumiki-pkix-types` | PKIX types shared across X.509 and PKCS | [![crates.io](https://img.shields.io/crates/v/tsumiki-pkix-types.svg)](https://crates.io/crates/tsumiki-pkix-types) | [![docs.rs](https://docs.rs/tsumiki-pkix-types/badge.svg)](https://docs.rs/tsumiki-pkix-types) |
-| `tsumiki-x509` | X.509 certificate parsing | [![crates.io](https://img.shields.io/crates/v/tsumiki-x509.svg)](https://crates.io/crates/tsumiki-x509) | [![docs.rs](https://docs.rs/tsumiki-x509/badge.svg)](https://docs.rs/tsumiki-x509) |
+| `tsumiki-pkix-types` | PKIX types shared across X.509, PKCS, and crypto | [![crates.io](https://img.shields.io/crates/v/tsumiki-pkix-types.svg)](https://crates.io/crates/tsumiki-pkix-types) | [![docs.rs](https://docs.rs/tsumiki-pkix-types/badge.svg)](https://docs.rs/tsumiki-pkix-types) |
+| `tsumiki-crypto` | Backend-agnostic cryptographic verification abstractions (zero crypto deps) | [![crates.io](https://img.shields.io/crates/v/tsumiki-crypto.svg)](https://crates.io/crates/tsumiki-crypto) | [![docs.rs](https://docs.rs/tsumiki-crypto/badge.svg)](https://docs.rs/tsumiki-crypto) |
+| `tsumiki-crypto-aws-lc-rs` | Default `aws-lc-rs` cryptographic verification backend | [![crates.io](https://img.shields.io/crates/v/tsumiki-crypto-aws-lc-rs.svg)](https://crates.io/crates/tsumiki-crypto-aws-lc-rs) | [![docs.rs](https://docs.rs/tsumiki-crypto-aws-lc-rs/badge.svg)](https://docs.rs/tsumiki-crypto-aws-lc-rs) |
+| `tsumiki-x509` | X.509 certificate and CRL parsing | [![crates.io](https://img.shields.io/crates/v/tsumiki-x509.svg)](https://crates.io/crates/tsumiki-x509) | [![docs.rs](https://docs.rs/tsumiki-x509/badge.svg)](https://docs.rs/tsumiki-x509) |
 | `tsumiki-pkcs` | PKCS#1, PKCS#8, PKCS#9, SEC1 support | [![crates.io](https://img.shields.io/crates/v/tsumiki-pkcs.svg)](https://crates.io/crates/tsumiki-pkcs) | [![docs.rs](https://docs.rs/tsumiki-pkcs/badge.svg)](https://docs.rs/tsumiki-pkcs) |
 | `tsumiki-cli` | Command-line tool | [![crates.io](https://img.shields.io/crates/v/tsumiki-cli.svg)](https://crates.io/crates/tsumiki-cli) | - |
 
@@ -203,6 +215,8 @@ See [Library Usage Guide](docs/usage.md) for more examples.
 - [CLI Usage Guide](docs/cli-usage.md) - Command-line tool usage
 - [Library Usage Guide](docs/usage.md) - Library examples and patterns
 - [Design Document](docs/design.md) - Architecture and crate design
+- [Cryptographic Backend](docs/crypto_backend.md) - Pluggable signature verification architecture
+- [Roadmap](docs/ROADMAP.md) - Planned milestones and status
 
 ## License
 

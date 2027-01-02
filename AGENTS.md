@@ -13,9 +13,11 @@ Workspace toolchain: **Rust 2024 edition**, MSRV **`1.94.1`** (`rust-toolchain.t
 ```text
 tsumiki (core traits: Encoder / Decoder)
    |
-  pem --> der --> asn1 --> pkix-types --> x509
-                     \                /      \
-                      --> pkcs ------/        cli
+  pem --> der --> asn1 --> pkix-types --> x509 --> cli
+                                |                  ^
+                                +--> pkcs ---------+
+                                |
+                                +--> tsumiki-crypto --> tsumiki-crypto-aws-lc-rs
 ```
 
 | Directory | Crate | Responsibility |
@@ -25,23 +27,25 @@ tsumiki (core traits: Encoder / Decoder)
 | `der/` | `tsumiki-der` | DER TLV parser/encoder using `nom` (ITU-T X.690) |
 | `asn1/` | `tsumiki-asn1` | ASN.1 `Element` / `ASN1Object` representation (ITU-T X.680) |
 | `pkix-types/` | `tsumiki-pkix-types` | Pure PKIX data types (`AlgorithmIdentifier`, `Name`, `SubjectPublicKeyInfo`, `Time`, etc.) |
+| `crypto/core/` | `tsumiki-crypto` | Zero-crypto-dep verification abstractions (`VerificationScheme`, `VerificationAlgorithm`, `VerificationInput`, `VerifyError`, `SignatureVerifier`) |
+| `crypto/aws-lc-rs/` | `tsumiki-crypto-aws-lc-rs` | Default `aws-lc-rs` verification backend (`AwsLcProvider`, `DEFAULT_PROVIDER`) |
 | `pkcs/` | `tsumiki-pkcs` | PKCS#1 (RFC 8017), PKCS#8 (RFC 5958), PKCS#9 (RFC 2985), SEC1 (RFC 5915), optional `rustls` feature |
 | `x509/` | `tsumiki-x509` | X.509 v1/v2/v3 certificates (`cert`), CRLs (`crl`), shared extensions (`extensions`), optional `rustls` feature |
 | `cli/` | `tsumiki-cli` | `tsumiki` CLI binary (`cert`, `crl`, `der`, `asn1`, `pkcs` inspect + remote TLS fetch) |
 | `examples/` | `tsumiki-examples` | Unpublished mTLS / rustls integration examples |
 
-### Planned Crypto Layer (`docs/crypto_backend.md`)
+### Crypto Layer Architecture (`docs/crypto_backend.md`)
 
-When implementing M2+ (`crypto/core/` → `tsumiki-crypto`, `crypto/aws-lc-rs/` → `tsumiki-crypto-aws-lc-rs`, future `crypto/ring/` / `crypto/rustcrypto/`, and unpublished `crypto/conformance/`):
-- **Dependency inversion is strict**: `tsumiki-pkix-types` stays pure data types; `VerificationScheme` / `VerificationAlgorithm` (Open-Closed ADT), validated `VerificationInput` newtypes, `VerifyError`, `SignatureVerifier` capability trait, and algebraic combinators (`or_else`, `restrict`, `RejectAll`) live in `tsumiki-crypto` (`crypto/core/`, zero crypto library dependencies); concrete crypto implementations live in separate sibling crates under `crypto/` registered directly in the root workspace `Cargo.toml` (no nested `crypto/Cargo.toml`).
+M2 shipped `crypto/core/` (`tsumiki-crypto`) and `crypto/aws-lc-rs/` (`tsumiki-crypto-aws-lc-rs`). Future alternative backends (`crypto/ring/`, `crypto/rustcrypto/`), an unpublished shared `crypto/conformance/` test crate (introduced when Backend #2 lands), and optional verifier combinators (`or_else` / `restrict` / `RejectAll`, deferred to M5+ per YAGNI) follow the same boundaries:
+- **Dependency inversion is strict**: `tsumiki-pkix-types` stays pure data types; `VerificationScheme` / `VerificationAlgorithm` (Open-Closed ADT), validated `VerificationInput` newtypes, `VerifyError`, and the `SignatureVerifier` capability trait live in `tsumiki-crypto` (`crypto/core/`, zero crypto library dependencies); concrete crypto implementations live in separate sibling crates under `crypto/` registered directly in the root workspace `Cargo.toml` (no nested `crypto/Cargo.toml`).
 - **`x509` and `pkix-types` MUST NEVER depend on a concrete backend crate** (`aws-lc-rs`, `ring`, or RustCrypto). `x509` accepts `<V: SignatureVerifier + ?Sized>` (and stateful M5 types erase to `Arc<dyn SignatureVerifier>`); callers (apps / `cli`) select and inject a backend provider (e.g., `&tsumiki_crypto_aws_lc_rs::DEFAULT_PROVIDER`).
 - **Pure-Rust isolation**: depending only on `tsumiki-crypto-rustcrypto` must never pull C/assembly dependencies into the dependency tree.
 
 ### Key Documentation
 
 - [docs/design.md](docs/design.md) — Architecture, conversion chain, and extension patterns
-- [docs/ROADMAP.md](docs/ROADMAP.md) — Milestone plan (M1 CRL shipped; M2 Crypto Backend next)
-- [docs/crypto_backend.md](docs/crypto_backend.md) — Agreed pluggable crypto provider design
+- [docs/ROADMAP.md](docs/ROADMAP.md) — Milestone plan (M1 CRL & M2 Crypto Backend shipped; M3 Signature Verification next)
+- [docs/crypto_backend.md](docs/crypto_backend.md) — Pluggable crypto provider architecture and backend contract
 - [docs/RELEASE.md](docs/RELEASE.md) — `release-plz` release process and Conventional Commits rules
 
 ---
@@ -108,13 +112,13 @@ When handling findings from any reviewer (Gate 1/2 subagents, GitHub Copilot, or
 - **Parse, Don't Validate (smart constructors & domain newtypes)**: Avoid adjacent raw `&[u8]` / `String` / primitive parameters where roles can be swapped or invariants must hold. Wrap validated data in zero-cost borrowed/owned newtypes whose constructors enforce invariants at the boundary (e.g., `SubjectPublicKeyBytes` / `SignatureBytes` enforcing `BitString::unused_bits() == 0` and non-empty slices, `TbsBytes` separating original DER from re-encoded structs).
 - **Make illegal states unrepresentable (ADTs)**: Parse runtime-discovered structures (such as `(public_key_alg, signature_alg)` pairs or RFC parameter variants) once at the boundary into algebraic data types (`enum`) rather than re-parsing raw `AlgorithmIdentifier`s across layers. Where open extensibility is required, use an Open-Closed ADT (`Known(...) | Custom { .. }`) and fail closed on recognized OIDs with malformed parameters or cross-family mismatches.
 - **Compile-time capability separation & pragmatic erasure**: Separate pure operations (`SignatureVerifier`) from effectful/secret-bearing capabilities (`SecureRandom`, `KeyGenerator<Spec>`, `Signer`) into orthogonal minimal traits so unsupported backend capabilities fail at compile time. Accept `<T: Trait + ?Sized>` at stateless method boundaries (outlining non-generic preparation to avoid monomorphization bloat), avoid type-parameterizing runtime-heterogeneous domain values (such as `Certificate`), and erase to `Arc<dyn Trait>` inside stateful higher-level structs (e.g., `CertValidator`) to stop generic proliferation.
-- **Error algebra & non-fallback failures**: Distinguish recoverable "not handled" errors (e.g., `UnsupportedAlgorithm`) from hard failures (`InvalidParameters`, `InvalidPublicKey`, `InvalidSignature`, `DisallowedByPolicy`) in the type system so combinators (`or_else`, `restrict`) short-circuit safely without cross-backend bypasses.
+- **Error algebra & non-fallback failures**: Distinguish recoverable "not handled" errors (e.g., `UnsupportedAlgorithm`) from hard failures (`InvalidParameters`, `InvalidPublicKey`, `InvalidSignature`, `DisallowedByPolicy`) in the type system so fallback wrappers short-circuit safely without cross-backend bypasses.
 - **Lightweight witnesses for chained invariants**: When downstream operations depend on prior verification/validation (e.g., assembling a `VerifiedChain`), prefer returning an opaque crate-constructed witness (e.g., `VerifiedSignature`) over discarding proof into `()`.
 
 ### Rust Style & Patterns
 - **Conversion pipeline**: Follow `tsumiki::decoder::Decoder` / `tsumiki::encoder::Encoder` (`Pem -> Vec<u8> -> Der -> ASN1Object -> Domain Type`) and marker traits (`DecodableFrom` / `EncodableTo`).
 - **Functional & immutable preference**: Prefer iterators/combinators over imperative mutation; avoid `let mut` where a clear functional expression works.
-- **Standard traits & API hygiene**: Implement `From`, `TryFrom`, `Display`, `PartialEq`, `Eq`, `Clone` where idiomatic. Mark pure getters/constructors with `#[must_use]`. Add `#[non_exhaustive]` to public enums and error types likely to expand.
+- **Standard traits & API hygiene**: Prefer standard traits (`From`, `TryFrom`, `AsRef`, `Display`, `PartialEq`, `Eq`, `Hash`, `Clone`, `Default`) and cohesive domain types over ad-hoc constructors, stray free functions, or `macro_rules!`. Mark pure getters/constructors with `#[must_use]`. Add `#[non_exhaustive]` to public enums and error types likely to expand.
 - **Module-qualified types in `x509`**: Keep `tsumiki_x509::{cert, crl, extensions, error}` cleanly separated.
 - **Error handling**: Define per-crate `Error` enums using `thiserror` 2.0; wrap lower-level errors with `#[from]` where appropriate.
 - **Serialization**: Maintain `serde::Serialize` / `Deserialize` support across public PKI types (note `asn1`'s optional `serde` feature enabled by default).
