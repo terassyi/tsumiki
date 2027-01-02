@@ -10,6 +10,7 @@ pub use tsumiki_crypto;
 
 mod ecdsa;
 mod ed25519;
+mod rsa;
 
 use tsumiki_crypto::{
     SignatureVerifier, VerificationAlgorithm, VerificationInput, VerificationScheme, VerifyError,
@@ -29,6 +30,10 @@ use tsumiki_crypto::{
 ///   (`0x04 || X || Y`, 65 bytes; rejecting compressed, hybrid, and SPKI DER
 ///   keys with [`VerifyError::InvalidPublicKey`]) and verifies strict ASN.1 DER
 ///   `Ecdsa-Sig-Value` signatures (accepting both low-`s` and high-`s`).
+/// - **RSA PKCS#1 v1.5 (SHA-256)**: enforces raw PKCS#1 `RSAPublicKey` DER
+///   (`2048..=8192`-bit odd modulus and odd public exponent `3 <= e < n`;
+///   rejecting SPKI DER wrappers and undersized/malformed keys with
+///   [`VerifyError::InvalidPublicKey`]).
 ///
 /// # Example
 ///
@@ -76,6 +81,9 @@ impl SignatureVerifier for AwsLcProvider {
             VerificationAlgorithm::Known(VerificationScheme::Ed25519) => ed25519::verify(input),
             VerificationAlgorithm::Known(VerificationScheme::Ecdsa { curve, digest }) => {
                 ecdsa::verify(curve, digest, input)
+            }
+            VerificationAlgorithm::Known(VerificationScheme::RsaPkcs1(digest)) => {
+                rsa::verify(digest, input)
             }
             VerificationAlgorithm::Known(_) | VerificationAlgorithm::Custom { .. } => {
                 Err(VerifyError::UnsupportedAlgorithm)
@@ -125,7 +133,6 @@ mod tests {
     }
 
     #[rstest]
-    #[case(VerificationScheme::RsaPkcs1(DigestAlgorithm::Sha256))]
     #[case(VerificationScheme::RsaPkcs1(DigestAlgorithm::Sha384))]
     #[case(VerificationScheme::RsaPkcs1(DigestAlgorithm::Sha512))]
     #[case(VerificationScheme::Ecdsa { curve: EcCurve::P384, digest: DigestAlgorithm::Sha384 })]
