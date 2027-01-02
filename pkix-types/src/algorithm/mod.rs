@@ -2,10 +2,12 @@
 //!
 //! Defined in [RFC 5280 Section 4.1.1.2](https://datatracker.ietf.org/doc/html/rfc5280#section-4.1.1.2)
 
+use std::fmt;
+
 use serde::{Deserialize, Serialize, ser::SerializeStruct};
 use tsumiki::decoder::{DecodableFrom, Decoder};
 use tsumiki::encoder::{EncodableTo, Encoder};
-use tsumiki_asn1::{Element, ObjectIdentifier};
+use tsumiki_asn1::{Element, Integer, ObjectIdentifier};
 
 use crate::OidName;
 use crate::algorithm::parameters::ec::NamedCurve;
@@ -28,6 +30,90 @@ pub enum AlgorithmParameters {
     Null,
     /// Any other ASN.1 element wrapped in RawAlgorithmParameter
     Other(RawAlgorithmParameter),
+}
+
+fn fmt_counted(
+    f: &mut fmt::Formatter<'_>,
+    label: &str,
+    count: usize,
+    singular: &str,
+    plural: &str,
+) -> fmt::Result {
+    let unit = if count == 1 { singular } else { plural };
+    write!(f, "{label}({count} {unit})")
+}
+
+fn fmt_integer_summary(f: &mut fmt::Formatter<'_>, label: &str, value: &Integer) -> fmt::Result {
+    match value.to_i64() {
+        Some(v) => write!(f, "{label}({v})"),
+        None => write!(f, "{label}({} bits)", value.bits()),
+    }
+}
+
+/// Formats algorithm parameters into a concise, human-readable summary.
+///
+/// Well-known named curve OIDs are formatted using their conventional names
+/// (e.g., `secp256r1`), while unrecognized OIDs fall back to dotted-decimal
+/// notation. Structured or variable-length ASN.1 elements (such as `Sequence`,
+/// `Set`, `OctetString`, `BitString`, and large `Integer`s) are summarized by
+/// count or size rather than dumping raw untrusted payloads.
+///
+/// Formatting is deterministic and does not depend on [`crate::get_use_oid_values`].
+///
+/// # Example
+///
+/// ```
+/// use tsumiki_asn1::Element;
+/// use tsumiki_pkix_types::{AlgorithmParameters, NamedCurve, RawAlgorithmParameter};
+///
+/// assert_eq!(AlgorithmParameters::Null.to_string(), "Null");
+///
+/// let curve_oid = NamedCurve::Secp256r1.oid()?;
+/// let ec_params = AlgorithmParameters::Other(RawAlgorithmParameter::new(
+///     Element::ObjectIdentifier(curve_oid),
+/// ));
+/// assert_eq!(ec_params.to_string(), "secp256r1");
+/// # Ok::<(), Box<dyn std::error::Error>>(())
+/// ```
+impl fmt::Display for AlgorithmParameters {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            AlgorithmParameters::Null => f.write_str("Null"),
+            AlgorithmParameters::Other(raw) => match raw.element() {
+                Element::ObjectIdentifier(oid) => match NamedCurve::try_from(oid)
+                    .ok()
+                    .and_then(|curve| curve.oid_name())
+                {
+                    Some(name) => f.write_str(name),
+                    None => write!(f, "{oid}"),
+                },
+                Element::Sequence(elements) => {
+                    fmt_counted(f, "Sequence", elements.len(), "element", "elements")
+                }
+                Element::Set(elements) => {
+                    fmt_counted(f, "Set", elements.len(), "element", "elements")
+                }
+                Element::OctetString(os) => {
+                    fmt_counted(f, "OctetString", os.as_bytes().len(), "byte", "bytes")
+                }
+                Element::BitString(bs) => {
+                    fmt_counted(f, "BitString", bs.as_bytes().len(), "byte", "bytes")
+                }
+                Element::Integer(n) => fmt_integer_summary(f, "Integer", n),
+                Element::Enumerated(n) => fmt_integer_summary(f, "Enumerated", n),
+                Element::Boolean(b) => write!(f, "Boolean({b})"),
+                Element::Null => f.write_str("Null"),
+                Element::UTF8String(_) => f.write_str("UTF8String"),
+                Element::PrintableString(_) => f.write_str("PrintableString"),
+                Element::IA5String(_) => f.write_str("IA5String"),
+                Element::UTCTime(_) => f.write_str("UTCTime"),
+                Element::GeneralizedTime(_) => f.write_str("GeneralizedTime"),
+                Element::BMPString(_) => f.write_str("BMPString"),
+                Element::ContextSpecific { slot, .. } => write!(f, "ContextSpecific([{slot}])"),
+                Element::Unimplemented(_) => f.write_str("Unimplemented"),
+            },
+        }
+    }
 }
 
 impl Serialize for AlgorithmParameters {
@@ -306,6 +392,55 @@ impl OidName for AlgorithmIdentifier {
             AlgorithmIdentifier::OID_PKCS12_PBE_SHA1_RC2_40 => Some("pbeWithSHA1And40BitRC2-CBC"),
             _ => None,
         }
+    }
+}
+
+/// Formats the algorithm identifier as `<algorithm>` when `parameters` is `None`,
+/// or `<algorithm> (<parameters>)` when `parameters` is `Some`.
+///
+/// Known algorithm OIDs are formatted using their conventional names from
+/// [`OidName`]; unrecognized OIDs fall back to dotted-decimal notation.
+/// Formatting is deterministic and does not depend on [`crate::get_use_oid_values`].
+///
+/// # Example
+///
+/// ```
+/// use std::str::FromStr;
+/// use tsumiki_asn1::{Element, ObjectIdentifier};
+/// use tsumiki_pkix_types::{
+///     AlgorithmIdentifier, AlgorithmParameters, NamedCurve, RawAlgorithmParameter,
+/// };
+///
+/// let ed25519 = AlgorithmIdentifier::new(ObjectIdentifier::from_str(
+///     AlgorithmIdentifier::OID_ED25519,
+/// )?);
+/// assert_eq!(ed25519.to_string(), "Ed25519");
+///
+/// let rsa = AlgorithmIdentifier::new_with_params(
+///     ObjectIdentifier::from_str(AlgorithmIdentifier::OID_RSA_ENCRYPTION)?,
+///     AlgorithmParameters::Null,
+/// );
+/// assert_eq!(rsa.to_string(), "rsaEncryption (Null)");
+///
+/// let ec = AlgorithmIdentifier::new_with_params(
+///     ObjectIdentifier::from_str(AlgorithmIdentifier::OID_EC_PUBLIC_KEY)?,
+///     AlgorithmParameters::Other(RawAlgorithmParameter::new(
+///         Element::ObjectIdentifier(NamedCurve::Secp256r1.oid()?),
+///     )),
+/// );
+/// assert_eq!(ec.to_string(), "ecPublicKey (secp256r1)");
+/// # Ok::<(), Box<dyn std::error::Error>>(())
+/// ```
+impl fmt::Display for AlgorithmIdentifier {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self.oid_name() {
+            Some(name) => f.write_str(name)?,
+            None => write!(f, "{}", self.algorithm)?,
+        }
+        if let Some(params) = &self.parameters {
+            write!(f, " ({params})")?;
+        }
+        Ok(())
     }
 }
 
@@ -647,5 +782,196 @@ mod tests {
             matches!(err, crate::Error::AlgorithmError(ref inner) if is_expected_err(inner)),
             "unexpected error: {err:?}"
         );
+    }
+
+    #[rstest]
+    #[case::ed25519(AlgorithmIdentifier::OID_ED25519, "Ed25519")]
+    #[case::ecdsa_sha256(AlgorithmIdentifier::OID_ECDSA_WITH_SHA256, "ecdsa-with-SHA256")]
+    #[case::ecdsa_sha384(AlgorithmIdentifier::OID_ECDSA_WITH_SHA384, "ecdsa-with-SHA384")]
+    #[case::ecdsa_sha512(AlgorithmIdentifier::OID_ECDSA_WITH_SHA512, "ecdsa-with-SHA512")]
+    #[case::rsa_without_params(AlgorithmIdentifier::OID_RSA_ENCRYPTION, "rsaEncryption")]
+    #[case::unknown_oid("1.2.3.4.5.6.7", "1.2.3.4.5.6.7")]
+    fn test_algorithm_identifier_display_without_params(
+        #[case] oid_str: &str,
+        #[case] expected: &str,
+    ) {
+        let oid = ObjectIdentifier::from_str(oid_str).unwrap();
+        let alg_id = AlgorithmIdentifier::new(oid);
+
+        assert_eq!(alg_id.to_string(), expected);
+    }
+
+    #[rstest]
+    #[case::rsa_encryption(AlgorithmIdentifier::OID_RSA_ENCRYPTION, "rsaEncryption (Null)")]
+    #[case::sha256_with_rsa(
+        AlgorithmIdentifier::OID_SHA256_WITH_RSA_ENCRYPTION,
+        "sha256WithRSAEncryption (Null)"
+    )]
+    #[case::ed25519_with_null(AlgorithmIdentifier::OID_ED25519, "Ed25519 (Null)")]
+    #[case::ec_with_null(AlgorithmIdentifier::OID_EC_PUBLIC_KEY, "ecPublicKey (Null)")]
+    #[case::unknown_oid("1.2.3.4.5.6.7", "1.2.3.4.5.6.7 (Null)")]
+    fn test_algorithm_identifier_display_with_null_params(
+        #[case] oid_str: &str,
+        #[case] expected: &str,
+    ) {
+        let oid = ObjectIdentifier::from_str(oid_str).unwrap();
+        let alg_id = AlgorithmIdentifier::new_with_params(oid, AlgorithmParameters::Null);
+
+        assert_eq!(alg_id.to_string(), expected);
+    }
+
+    #[rstest]
+    #[case::secp256r1(NamedCurve::Secp256r1.oid_str(), "ecPublicKey (secp256r1)")]
+    #[case::secp384r1(NamedCurve::Secp384r1.oid_str(), "ecPublicKey (secp384r1)")]
+    #[case::secp521r1(NamedCurve::Secp521r1.oid_str(), "ecPublicKey (secp521r1)")]
+    #[case::unknown_curve("1.2.3.4.5", "ecPublicKey (1.2.3.4.5)")]
+    fn test_algorithm_identifier_display_ec_curves(
+        #[case] curve_oid_str: &str,
+        #[case] expected: &str,
+    ) {
+        let oid = ObjectIdentifier::from_str(AlgorithmIdentifier::OID_EC_PUBLIC_KEY).unwrap();
+        let curve_oid = ObjectIdentifier::from_str(curve_oid_str).unwrap();
+        let alg_id = AlgorithmIdentifier::new_with_params(
+            oid,
+            AlgorithmParameters::Other(RawAlgorithmParameter::new(Element::ObjectIdentifier(
+                curve_oid,
+            ))),
+        );
+
+        assert_eq!(alg_id.to_string(), expected);
+    }
+
+    #[test]
+    fn test_algorithm_parameters_display_null() {
+        assert_eq!(AlgorithmParameters::Null.to_string(), "Null");
+    }
+
+    #[rstest]
+    #[case::other_null(Element::Null, "Null")]
+    #[case::named_curve(
+        Element::ObjectIdentifier(NamedCurve::Secp256r1.oid().unwrap()),
+        "secp256r1"
+    )]
+    #[case::unknown_oid(
+        Element::ObjectIdentifier(ObjectIdentifier::from_str("1.2.3.4.5").unwrap()),
+        "1.2.3.4.5"
+    )]
+    #[case::sequence_empty(Element::Sequence(vec![]), "Sequence(0 elements)")]
+    #[case::sequence_single(Element::Sequence(vec![Element::Null]), "Sequence(1 element)")]
+    #[case::sequence_multiple(
+        Element::Sequence(vec![Element::Null, Element::Null, Element::Null]),
+        "Sequence(3 elements)"
+    )]
+    #[case::set_single(Element::Set(vec![Element::Null]), "Set(1 element)")]
+    #[case::set_multiple(Element::Set(vec![Element::Null, Element::Null]), "Set(2 elements)")]
+    #[case::octet_string_one_byte(
+        Element::OctetString(tsumiki_asn1::OctetString::from(vec![0xaa])),
+        "OctetString(1 byte)"
+    )]
+    #[case::octet_string_multi_bytes(
+        Element::OctetString(tsumiki_asn1::OctetString::from(vec![0xde, 0xad, 0xbe, 0xef])),
+        "OctetString(4 bytes)"
+    )]
+    #[case::bit_string(
+        Element::BitString(tsumiki_asn1::BitString::new(0, vec![0xff; 4])),
+        "BitString(4 bytes)"
+    )]
+    #[case::bit_string_empty_with_unused_bits(
+        Element::BitString(tsumiki_asn1::BitString::new(7, vec![])),
+        "BitString(0 bytes)"
+    )]
+    #[case::bit_string_invalid_unused_bits_no_panic(
+        Element::BitString(tsumiki_asn1::BitString::new(255, vec![0xff])),
+        "BitString(1 byte)"
+    )]
+    #[case::integer_small(Element::Integer(Integer::from(vec![0x2a])), "Integer(42)")]
+    #[case::integer_negative(Element::Integer(Integer::from(vec![0xff])), "Integer(-1)")]
+    #[case::integer_i64_max(
+        Element::Integer(Integer::from(i64::MAX.to_be_bytes().to_vec())),
+        "Integer(9223372036854775807)"
+    )]
+    #[case::integer_i64_min(
+        Element::Integer(Integer::from(i64::MIN.to_be_bytes().to_vec())),
+        "Integer(-9223372036854775808)"
+    )]
+    #[case::integer_large(
+        Element::Integer(Integer::from([vec![0x00, 0x80], vec![0x00; 31]].concat())),
+        "Integer(256 bits)"
+    )]
+    #[case::integer_large_negative(
+        Element::Integer(Integer::from([vec![0xff, 0x7f], vec![0x00; 31]].concat())),
+        "Integer(256 bits)"
+    )]
+    #[case::enumerated_small(Element::Enumerated(Integer::from(vec![0x03])), "Enumerated(3)")]
+    #[case::enumerated_large(
+        Element::Enumerated(Integer::from([vec![0x00, 0x80], vec![0x00; 31]].concat())),
+        "Enumerated(256 bits)"
+    )]
+    #[case::boolean_true(Element::Boolean(true), "Boolean(true)")]
+    #[case::boolean_false(Element::Boolean(false), "Boolean(false)")]
+    #[case::utf8_string_redacted(
+        Element::UTF8String("untrusted-secret-payload".to_string()),
+        "UTF8String"
+    )]
+    #[case::printable_string(Element::PrintableString("hello".to_string()), "PrintableString")]
+    #[case::ia5_string(Element::IA5String("user@example.com".to_string()), "IA5String")]
+    #[case::bmp_string(
+        Element::BMPString(tsumiki_asn1::BMPString::new("abc").unwrap()),
+        "BMPString"
+    )]
+    #[case::utc_time(Element::UTCTime(chrono::NaiveDateTime::default()), "UTCTime")]
+    #[case::generalized_time(
+        Element::GeneralizedTime(chrono::NaiveDateTime::default()),
+        "GeneralizedTime"
+    )]
+    #[case::context_specific(
+        Element::ContextSpecific {
+            slot: 0,
+            constructed: true,
+            element: Box::new(Element::Null),
+        },
+        "ContextSpecific([0])"
+    )]
+    fn test_algorithm_parameters_display_other_elements(
+        #[case] elem: Element,
+        #[case] expected: &str,
+    ) {
+        let params = AlgorithmParameters::Other(RawAlgorithmParameter::new(elem));
+        assert_eq!(params.to_string(), expected);
+    }
+
+    #[test]
+    fn test_algorithm_identifier_display_with_sequence_params() {
+        let oid = ObjectIdentifier::from_str(AlgorithmIdentifier::OID_ID_DSA).unwrap();
+        let alg_id = AlgorithmIdentifier::new_with_params(
+            oid,
+            AlgorithmParameters::Other(RawAlgorithmParameter::new(Element::Sequence(vec![
+                Element::Integer(Integer::from(vec![0x01])),
+                Element::Integer(Integer::from(vec![0x02])),
+                Element::Integer(Integer::from(vec![0x03])),
+            ]))),
+        );
+
+        assert_eq!(alg_id.to_string(), "id-dsa (Sequence(3 elements))");
+    }
+
+    #[rstest]
+    #[case::use_oid_false(false)]
+    #[case::use_oid_true(true)]
+    fn test_display_is_deterministic_regardless_of_use_oid_values(#[case] use_oid_values: bool) {
+        let _guard = UseOidValuesGuard::set(use_oid_values);
+
+        let ec = AlgorithmIdentifier::new_with_params(
+            ObjectIdentifier::from_str(AlgorithmIdentifier::OID_EC_PUBLIC_KEY).unwrap(),
+            AlgorithmParameters::Other(RawAlgorithmParameter::new(Element::ObjectIdentifier(
+                NamedCurve::Secp256r1.oid().unwrap(),
+            ))),
+        );
+        assert_eq!(ec.to_string(), "ecPublicKey (secp256r1)");
+
+        let ed25519 = AlgorithmIdentifier::new(
+            ObjectIdentifier::from_str(AlgorithmIdentifier::OID_ED25519).unwrap(),
+        );
+        assert_eq!(ed25519.to_string(), "Ed25519");
     }
 }
