@@ -1,0 +1,21 @@
+[package]
+name = "tsumiki-crypto-aws-lc-rs"
+version = "0.1.0"
+authors.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+keywords = ["cryptography", "x509", "pki", "aws-lc-rs", "verification"]
+categories = ["cryptography"]
+description = "aws-lc-rs cryptographic backend for the tsumiki PKI toolkit"
+readme = "README.md"
+
+[dependencies]
+aws-lc-rs = { workspace = true }
+tsumiki-crypto = { version = "0.1.0", path = "../core" }
+
+[dev-dependencies]
+rstest = { workspace = true }
+tsumiki-asn1 = { version = "0.1.0", path = "../../asn1" }
+tsumiki-pkix-types = { version = "0.1.0", path = "../../pkix-types" }
