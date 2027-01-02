@@ -1085,6 +1085,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "tsumiki-crypto"
+version = "0.1.0"
+dependencies = [
+ "rstest",
+ "thiserror",
+ "tsumiki-asn1",
+ "tsumiki-pkix-types",
+]
+
+[[package]]
 name = "tsumiki-der"
 version = "0.1.0"
 dependencies = [
