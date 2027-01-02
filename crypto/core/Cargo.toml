@@ -1,0 +1,20 @@
+[package]
+name = "tsumiki-crypto"
+version = "0.1.0"
+authors.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+keywords = ["cryptography", "x509", "pki", "signature", "verification"]
+categories = ["cryptography"]
+description = "Pluggable cryptographic abstractions for the tsumiki PKI toolkit"
+readme = "README.md"
+
+[dependencies]
+thiserror = { workspace = true }
+tsumiki-asn1 = { version = "0.1.0", path = "../../asn1" }
+tsumiki-pkix-types = { version = "0.1.0", path = "../../pkix-types" }
+
+[dev-dependencies]
+rstest = { workspace = true }
