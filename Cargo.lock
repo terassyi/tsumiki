@@ -1100,8 +1100,10 @@ version = "0.1.0"
 dependencies = [
  "aws-lc-rs",
  "rstest",
+ "tsumiki",
  "tsumiki-asn1",
  "tsumiki-crypto",
+ "tsumiki-der",
  "tsumiki-pkix-types",
 ]
 

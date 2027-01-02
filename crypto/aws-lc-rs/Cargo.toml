@@ -17,5 +17,7 @@ tsumiki-crypto = { version = "0.1.0", path = "../core" }
 
 [dev-dependencies]
 rstest = { workspace = true }
+tsumiki = { version = "0.1.0", path = "../../tsumiki" }
 tsumiki-asn1 = { version = "0.1.0", path = "../../asn1" }
+tsumiki-der = { version = "0.1.0", path = "../../der" }
 tsumiki-pkix-types = { version = "0.1.0", path = "../../pkix-types" }
