@@ -37,7 +37,7 @@ use tsumiki_pkix_types::algorithm::AlgorithmIdentifier;
 
 use crate::error::{Error, Result};
 use crate::pkcs1::RSAPrivateKey;
-use crate::pkcs8::{OID_ED448, OID_ED25519, OneAsymmetricKey};
+use crate::pkcs8::{OID_ED448, OneAsymmetricKey};
 use crate::sec1::ECPrivateKey;
 
 /// Key algorithm type.
@@ -65,7 +65,7 @@ impl KeyAlgorithm {
         match self {
             KeyAlgorithm::Rsa => Some(AlgorithmIdentifier::OID_RSA_ENCRYPTION),
             KeyAlgorithm::Ec => Some(AlgorithmIdentifier::OID_EC_PUBLIC_KEY),
-            KeyAlgorithm::Ed25519 => Some(OID_ED25519),
+            KeyAlgorithm::Ed25519 => Some(AlgorithmIdentifier::OID_ED25519),
             KeyAlgorithm::Ed448 => Some(OID_ED448),
             KeyAlgorithm::Unknown => None,
         }

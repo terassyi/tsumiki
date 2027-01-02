@@ -16,8 +16,6 @@ use crate::pkcs9::Attributes;
 use crate::private_key::{KeyAlgorithm, PrivateKeyExt};
 
 // PKCS#8 specific algorithm OID constants (RFC 8410)
-/// OID for Ed25519 signature algorithm (RFC 8410).
-pub(crate) const OID_ED25519: &str = "1.3.101.112";
 /// OID for Ed448 signature algorithm (RFC 8410).
 pub(crate) const OID_ED448: &str = "1.3.101.113";
 
@@ -359,7 +357,7 @@ impl PrivateKeyExt for OneAsymmetricKey {
         match alg_oid_str.as_str() {
             AlgorithmIdentifier::OID_RSA_ENCRYPTION => pubkey_bits(),
             AlgorithmIdentifier::OID_EC_PUBLIC_KEY => pubkey_bits(),
-            OID_ED25519 => 256,
+            AlgorithmIdentifier::OID_ED25519 => 256,
             OID_ED448 => 456,
             _ => 0,
         }
@@ -371,7 +369,7 @@ impl PrivateKeyExt for OneAsymmetricKey {
         match alg_oid_str.as_str() {
             AlgorithmIdentifier::OID_RSA_ENCRYPTION => KeyAlgorithm::Rsa,
             AlgorithmIdentifier::OID_EC_PUBLIC_KEY => KeyAlgorithm::Ec,
-            OID_ED25519 => KeyAlgorithm::Ed25519,
+            AlgorithmIdentifier::OID_ED25519 => KeyAlgorithm::Ed25519,
             OID_ED448 => KeyAlgorithm::Ed448,
             _ => KeyAlgorithm::Unknown,
         }
@@ -420,7 +418,7 @@ impl PublicKey {
         match alg_oid_str.as_str() {
             AlgorithmIdentifier::OID_RSA_ENCRYPTION => pubkey_bits(),
             AlgorithmIdentifier::OID_EC_PUBLIC_KEY => pubkey_bits(),
-            OID_ED25519 => 256,
+            AlgorithmIdentifier::OID_ED25519 => 256,
             OID_ED448 => 456,
             _ => 0,
         }
@@ -503,7 +501,7 @@ impl PublicKeyExt for PublicKey {
         match alg_oid_str.as_str() {
             AlgorithmIdentifier::OID_RSA_ENCRYPTION => KeyAlgorithm::Rsa,
             AlgorithmIdentifier::OID_EC_PUBLIC_KEY => KeyAlgorithm::Ec,
-            OID_ED25519 => KeyAlgorithm::Ed25519,
+            AlgorithmIdentifier::OID_ED25519 => KeyAlgorithm::Ed25519,
             OID_ED448 => KeyAlgorithm::Ed448,
             _ => KeyAlgorithm::Unknown,
         }

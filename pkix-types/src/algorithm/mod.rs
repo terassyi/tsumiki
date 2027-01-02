@@ -110,6 +110,7 @@ impl<'de> Deserialize<'de> for AlgorithmParameters {
 /// Algorithm-specific formats defined in:
 /// - [RFC 3279](https://datatracker.ietf.org/doc/html/rfc3279) - Algorithms and Identifiers for X.509 PKI
 /// - [RFC 5480](https://datatracker.ietf.org/doc/html/rfc5480) - Elliptic Curve Cryptography SubjectPublicKeyInfo Format
+/// - [RFC 8410](https://datatracker.ietf.org/doc/html/rfc8410) - Algorithm Identifiers for Ed25519, Ed448, X25519, and X448
 ///
 /// ```asn1
 /// AlgorithmIdentifier ::= SEQUENCE {
@@ -132,7 +133,7 @@ pub struct AlgorithmIdentifier {
 }
 
 impl AlgorithmIdentifier {
-    // Common algorithm OID constants (RFC 3279, RFC 5754, etc.)
+    // Common algorithm OID constants (RFC 3279, RFC 5754, RFC 8410, etc.)
     pub const OID_EC_PUBLIC_KEY: &'static str = "1.2.840.10045.2.1";
     pub const OID_ID_DSA: &'static str = "1.2.840.10040.4.1";
     pub const OID_RSA_ENCRYPTION: &'static str = "1.2.840.113549.1.1.1";
@@ -143,6 +144,10 @@ impl AlgorithmIdentifier {
     pub const OID_ECDSA_WITH_SHA256: &'static str = "1.2.840.10045.4.3.2";
     pub const OID_ECDSA_WITH_SHA384: &'static str = "1.2.840.10045.4.3.3";
     pub const OID_ECDSA_WITH_SHA512: &'static str = "1.2.840.10045.4.3.4";
+    /// Ed25519 key and signature algorithm OID (`id-Ed25519`, [RFC 8410 Section 3](https://datatracker.ietf.org/doc/html/rfc8410#section-3)).
+    ///
+    /// Per RFC 8410 Section 3, the `parameters` field MUST be absent (`None`, not `AlgorithmParameters::Null`).
+    pub const OID_ED25519: &'static str = "1.3.101.112";
 
     // PKCS#5 Password-Based Encryption Scheme (PBES) OIDs
     // See RFC 2898 and RFC 8018 for details
@@ -282,6 +287,7 @@ impl OidName for AlgorithmIdentifier {
             AlgorithmIdentifier::OID_ECDSA_WITH_SHA256 => Some("ecdsa-with-SHA256"),
             AlgorithmIdentifier::OID_ECDSA_WITH_SHA384 => Some("ecdsa-with-SHA384"),
             AlgorithmIdentifier::OID_ECDSA_WITH_SHA512 => Some("ecdsa-with-SHA512"),
+            AlgorithmIdentifier::OID_ED25519 => Some("Ed25519"),
             AlgorithmIdentifier::OID_PBES1 => Some("pbeWithMD2AndDES-CBC"),
             AlgorithmIdentifier::OID_PBES2 => Some("id-PBES2"),
             AlgorithmIdentifier::OID_PBES1_MD5_DES => Some("pbeWithMD5AndDES-CBC"),
@@ -525,5 +531,121 @@ mod tests {
         let decoded: AlgorithmIdentifier = encoded.decode().unwrap();
 
         assert_eq!(alg_id, decoded);
+    }
+
+    struct UseOidValuesGuard(bool);
+
+    impl UseOidValuesGuard {
+        fn set(use_oid: bool) -> Self {
+            let previous = crate::get_use_oid_values();
+            crate::set_use_oid_values(use_oid);
+            Self(previous)
+        }
+    }
+
+    impl Drop for UseOidValuesGuard {
+        fn drop(&mut self) {
+            crate::set_use_oid_values(self.0);
+        }
+    }
+
+    #[rstest]
+    #[case::ed25519(AlgorithmIdentifier::OID_ED25519, Some("Ed25519"))]
+    #[case::ecdsa_sha256(AlgorithmIdentifier::OID_ECDSA_WITH_SHA256, Some("ecdsa-with-SHA256"))]
+    #[case::rsa_encryption(AlgorithmIdentifier::OID_RSA_ENCRYPTION, Some("rsaEncryption"))]
+    #[case::unknown("1.2.3.4.5.6.7", None)]
+    fn test_algorithm_identifier_oid_name(
+        #[case] oid_str: &str,
+        #[case] expected: Option<&'static str>,
+    ) {
+        let oid = ObjectIdentifier::from_str(oid_str).unwrap();
+        let alg_id = AlgorithmIdentifier::new(oid);
+
+        assert_eq!(alg_id.oid_name(), expected);
+    }
+
+    #[rstest]
+    #[case::ed25519(AlgorithmIdentifier::OID_ED25519, "1.3.101.112")]
+    fn test_ed25519_roundtrip_omits_parameters(
+        #[case] oid_const: &str,
+        #[case] expected_oid: &str,
+    ) {
+        assert_eq!(oid_const, expected_oid);
+
+        let oid = ObjectIdentifier::from_str(oid_const).unwrap();
+        let alg_id = AlgorithmIdentifier::new(oid.clone());
+        assert!(alg_id.parameters().is_none());
+
+        let encoded = alg_id.encode().unwrap();
+        assert_eq!(
+            encoded,
+            Element::Sequence(vec![Element::ObjectIdentifier(oid)])
+        );
+
+        let decoded: AlgorithmIdentifier = encoded.decode().unwrap();
+        assert_eq!(decoded, alg_id);
+        assert!(decoded.parameters().is_none());
+    }
+
+    #[test]
+    fn test_ed25519_null_parameters_not_normalized() {
+        let oid = ObjectIdentifier::from_str(AlgorithmIdentifier::OID_ED25519).unwrap();
+        let with_null_elem =
+            Element::Sequence(vec![Element::ObjectIdentifier(oid.clone()), Element::Null]);
+        let decoded_with_null: AlgorithmIdentifier = with_null_elem.decode().unwrap();
+        let expected_without_params = AlgorithmIdentifier::new(oid);
+
+        assert_eq!(
+            decoded_with_null.parameters(),
+            &Some(AlgorithmParameters::Null)
+        );
+        assert_ne!(decoded_with_null, expected_without_params);
+    }
+
+    #[rstest]
+    #[case::human_readable(false, "Ed25519")]
+    #[case::raw_oid(true, "1.3.101.112")]
+    fn test_ed25519_serde_serialization(
+        #[case] use_oid_values: bool,
+        #[case] expected_algorithm: &str,
+    ) {
+        let _guard = UseOidValuesGuard::set(use_oid_values);
+        let oid = ObjectIdentifier::from_str(AlgorithmIdentifier::OID_ED25519).unwrap();
+        let alg_id = AlgorithmIdentifier::new(oid);
+
+        let serialized = serde_json::to_value(&alg_id).unwrap();
+        assert_eq!(
+            serialized,
+            serde_json::json!({ "algorithm": expected_algorithm })
+        );
+    }
+
+    #[rstest]
+    #[case::not_sequence(Element::Null, |e: &Error| matches!(e, Error::ExpectedSequence))]
+    #[case::empty_sequence(
+        Element::Sequence(vec![]),
+        |e: &Error| matches!(e, Error::EmptyAlgorithmIdentifier)
+    )]
+    #[case::non_oid_algorithm(
+        Element::Sequence(vec![Element::Null]),
+        |e: &Error| matches!(e, Error::ExpectedOidForAlgorithm)
+    )]
+    #[case::too_many_elements(
+        Element::Sequence(vec![
+            Element::ObjectIdentifier(ObjectIdentifier::from_str(AlgorithmIdentifier::OID_ED25519).unwrap()),
+            Element::Null,
+            Element::Null,
+        ]),
+        |e: &Error| matches!(e, Error::TooManyElements)
+    )]
+    fn test_algorithm_identifier_decode_invalid(
+        #[case] elem: Element,
+        #[case] is_expected_err: fn(&Error) -> bool,
+    ) {
+        let err = Decoder::<Element, AlgorithmIdentifier>::decode(&elem).unwrap_err();
+        assert!(
+            matches!(err, crate::Error::AlgorithmError(ref inner) if is_expected_err(inner)),
+            "unexpected error: {err:?}"
+        );
     }
 }
