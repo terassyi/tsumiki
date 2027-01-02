@@ -8,6 +8,7 @@
 
 pub use tsumiki_crypto;
 
+mod ecdsa;
 mod ed25519;
 
 use tsumiki_crypto::{
@@ -16,13 +17,18 @@ use tsumiki_crypto::{
 
 /// Zero-sized cryptographic provider backed by `aws-lc-rs`.
 ///
-/// # Ed25519 Verification Semantics
+/// # Algorithm Verification Semantics
 ///
-/// Enforces raw 32-byte public keys and 64-byte signatures (rejecting full
-/// SPKI DER wrappers with [`VerifyError::InvalidPublicKey`]) and delegates to
-/// AWS-LC's **cofactorless** Ed25519 verifier, which rejects malleable scalars
-/// (`S >= L`) per RFC 8032 §5.1.7 but does not reject small-order public keys
-/// when the cofactorless equation holds (e.g., `A = identity, R = identity, S = 0`).
+/// - **Ed25519**: enforces raw 32-byte public keys and 64-byte signatures
+///   (rejecting full SPKI DER wrappers with [`VerifyError::InvalidPublicKey`])
+///   and delegates to AWS-LC's **cofactorless** Ed25519 verifier, which rejects
+///   malleable scalars (`S >= L`) per RFC 8032 §5.1.7 but does not reject
+///   small-order public keys when the cofactorless equation holds
+///   (e.g., `A = identity, R = identity, S = 0`).
+/// - **ECDSA (P-256 + SHA-256)**: enforces uncompressed SEC1 points
+///   (`0x04 || X || Y`, 65 bytes; rejecting compressed, hybrid, and SPKI DER
+///   keys with [`VerifyError::InvalidPublicKey`]) and verifies strict ASN.1 DER
+///   `Ecdsa-Sig-Value` signatures (accepting both low-`s` and high-`s`).
 ///
 /// # Example
 ///
@@ -68,6 +74,9 @@ impl SignatureVerifier for AwsLcProvider {
     ) -> Result<(), VerifyError> {
         match algorithm {
             VerificationAlgorithm::Known(VerificationScheme::Ed25519) => ed25519::verify(input),
+            VerificationAlgorithm::Known(VerificationScheme::Ecdsa { curve, digest }) => {
+                ecdsa::verify(curve, digest, input)
+            }
             VerificationAlgorithm::Known(_) | VerificationAlgorithm::Custom { .. } => {
                 Err(VerifyError::UnsupportedAlgorithm)
             }
@@ -119,7 +128,6 @@ mod tests {
     #[case(VerificationScheme::RsaPkcs1(DigestAlgorithm::Sha256))]
     #[case(VerificationScheme::RsaPkcs1(DigestAlgorithm::Sha384))]
     #[case(VerificationScheme::RsaPkcs1(DigestAlgorithm::Sha512))]
-    #[case(VerificationScheme::Ecdsa { curve: EcCurve::P256, digest: DigestAlgorithm::Sha256 })]
     #[case(VerificationScheme::Ecdsa { curve: EcCurve::P384, digest: DigestAlgorithm::Sha384 })]
     #[case(VerificationScheme::Ecdsa { curve: EcCurve::P521, digest: DigestAlgorithm::Sha512 })]
     fn unimplemented_schemes_return_unsupported(#[case] scheme: VerificationScheme) {
