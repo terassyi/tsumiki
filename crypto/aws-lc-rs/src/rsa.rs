@@ -1,128 +1,194 @@
 //! RSASSA-PKCS1-v1_5 signature verification (RFC 8017) backed by `aws-lc-rs`.
 
+use std::cmp::Ordering;
+
 use aws_lc_rs::signature;
-use tsumiki_crypto::{DigestAlgorithm, VerificationInput, VerifyError};
+use tsumiki_crypto::{DigestAlgorithm, SubjectPublicKeyBytes, VerificationInput, VerifyError};
 
 const DER_TAG_INTEGER: u8 = 0x02;
 const DER_TAG_SEQUENCE: u8 = 0x30;
 const MIN_MODULUS_BITS: usize = 2048;
 const MAX_MODULUS_BITS: usize = 8192;
 
-/// Dispatches RSASSA-PKCS1-v1_5 verification for supported SHA-2 digests.
-pub(crate) fn verify(
-    digest: DigestAlgorithm,
-    input: VerificationInput<'_>,
-) -> Result<(), VerifyError> {
-    match digest {
-        DigestAlgorithm::Sha256 => verify_pkcs1(&signature::RSA_PKCS1_2048_8192_SHA256, input),
-        _ => Err(VerifyError::UnsupportedAlgorithm),
+/// RSASSA-PKCS1-v1_5 verifier bound to a supported SHA-2 digest.
+#[derive(Clone, Copy)]
+pub(crate) struct RsaPkcs1Verifier(&'static signature::RsaParameters);
+
+impl TryFrom<DigestAlgorithm> for RsaPkcs1Verifier {
+    type Error = VerifyError;
+
+    fn try_from(digest: DigestAlgorithm) -> Result<Self, Self::Error> {
+        match digest {
+            DigestAlgorithm::Sha256 => Ok(Self(&signature::RSA_PKCS1_2048_8192_SHA256)),
+            _ => Err(VerifyError::UnsupportedAlgorithm),
+        }
     }
 }
 
-/// Validates a PKCS#1 `RSAPublicKey` DER structure before delegating to `aws-lc-rs`.
+impl RsaPkcs1Verifier {
+    /// Verifies `input` after validating its PKCS#1 `RSAPublicKey` DER structure.
+    pub(crate) fn verify(self, input: VerificationInput<'_>) -> Result<(), VerifyError> {
+        let public_key = Pkcs1PublicKey::try_from(input.public_key())?;
+
+        signature::UnparsedPublicKey::new(self.0, public_key.as_ref())
+            .verify(input.tbs().as_bytes(), input.signature().as_bytes())
+            .map_err(|_| VerifyError::InvalidSignature)
+    }
+}
+
+/// Validated raw PKCS#1 `RSAPublicKey` DER (`SEQUENCE { INTEGER(n), INTEGER(e) }`).
 ///
-/// Enforces raw PKCS#1 `SEQUENCE { INTEGER(n), INTEGER(e) }` framing, modulus
-/// bounds (`2048..=8192` bits, odd), and public exponent bounds (odd, `3 <= e < n`)
-/// so that full SPKI DER wrappers (which `aws-lc-rs` otherwise accepts implicitly)
-/// and weak/malformed keys fail with [`VerifyError::InvalidPublicKey`].
-fn verify_pkcs1(
-    alg: &'static signature::RsaParameters,
-    input: VerificationInput<'_>,
-) -> Result<(), VerifyError> {
-    let public_key = input.public_key().as_bytes();
-    validate_pkcs1_public_key(public_key).ok_or(VerifyError::InvalidPublicKey)?;
+/// Rejects full SPKI DER wrappers (which `aws-lc-rs` otherwise accepts implicitly),
+/// non-canonical DER, out-of-range/even moduli, and invalid public exponents.
+struct Pkcs1PublicKey<'a>(&'a [u8]);
 
-    signature::UnparsedPublicKey::new(alg, public_key)
-        .verify(input.tbs().as_bytes(), input.signature().as_bytes())
-        .map_err(|_| VerifyError::InvalidSignature)
+impl AsRef<[u8]> for Pkcs1PublicKey<'_> {
+    fn as_ref(&self) -> &[u8] {
+        self.0
+    }
 }
 
-fn validate_pkcs1_public_key(der: &[u8]) -> Option<()> {
-    let (seq_body, outer_rest) = read_der_tlv(der, DER_TAG_SEQUENCE)?;
-    if !outer_rest.is_empty() {
-        return None;
-    }
+impl<'a> TryFrom<SubjectPublicKeyBytes<'a>> for Pkcs1PublicKey<'a> {
+    type Error = VerifyError;
 
-    let (n_bytes, rest) = read_der_tlv(seq_body, DER_TAG_INTEGER)?;
-    let (e_bytes, inner_rest) = read_der_tlv(rest, DER_TAG_INTEGER)?;
-    if !inner_rest.is_empty() {
-        return None;
-    }
+    fn try_from(bytes: SubjectPublicKeyBytes<'a>) -> Result<Self, Self::Error> {
+        let (seq_body, outer_rest) = DerSlice::from(bytes.as_bytes()).take_tlv(DER_TAG_SEQUENCE)?;
+        outer_rest.ensure_empty()?;
 
-    let modulus = positive_der_integer_magnitude(n_bytes)?;
-    let exponent = positive_der_integer_magnitude(e_bytes)?;
+        let (n_bytes, rest) = DerSlice::from(seq_body).take_tlv(DER_TAG_INTEGER)?;
+        let (e_bytes, inner_rest) = rest.take_tlv(DER_TAG_INTEGER)?;
+        inner_rest.ensure_empty()?;
 
-    let first_n = *modulus.first()?;
-    let bit_len = modulus
-        .len()
-        .checked_sub(1)?
-        .checked_mul(8)?
-        .checked_add(8 - first_n.leading_zeros() as usize)?;
-    if !(MIN_MODULUS_BITS..=MAX_MODULUS_BITS).contains(&bit_len) {
-        return None;
-    }
-    if !modulus.last().is_some_and(|&b| b & 1 == 1) {
-        return None;
-    }
+        let modulus = PositiveDerUint::try_from(n_bytes)?;
+        let exponent = PositiveDerUint::try_from(e_bytes)?;
 
-    let exponent_odd = exponent.last().is_some_and(|&b| b & 1 == 1);
-    let exponent_ge_3 = exponent.len() > 1 || exponent.first().is_some_and(|&b| b >= 3);
-    let exponent_lt_modulus =
-        exponent.len() < modulus.len() || (exponent.len() == modulus.len() && exponent < modulus);
-    if !(exponent_odd && exponent_ge_3 && exponent_lt_modulus) {
-        return None;
-    }
+        let valid_modulus = modulus
+            .bit_len()
+            .is_some_and(|bits| (MIN_MODULUS_BITS..=MAX_MODULUS_BITS).contains(&bits))
+            && modulus.is_odd();
+        let valid_exponent = exponent.is_odd()
+            && exponent >= PositiveDerUint::MIN_RSA_EXPONENT
+            && exponent < modulus;
 
-    Some(())
+        if valid_modulus && valid_exponent {
+            Ok(Self(bytes.as_bytes()))
+        } else {
+            Err(VerifyError::InvalidPublicKey)
+        }
+    }
 }
 
-/// Reads a single strict DER TLV with `expected_tag`, returning `(value, rest)`.
-fn read_der_tlv(input: &[u8], expected_tag: u8) -> Option<(&[u8], &[u8])> {
-    let (&tag, rest) = input.split_first()?;
-    if tag != expected_tag {
-        return None;
+/// Immutable zero-copy cursor over strict DER bytes.
+#[derive(Clone, Copy)]
+struct DerSlice<'a>(&'a [u8]);
+
+impl<'a> From<&'a [u8]> for DerSlice<'a> {
+    fn from(bytes: &'a [u8]) -> Self {
+        Self(bytes)
     }
-
-    let (&first_len, rest) = rest.split_first()?;
-    let (len, rest) = if first_len < 0x80 {
-        (usize::from(first_len), rest)
-    } else {
-        let num_bytes = usize::from(first_len & 0x7f);
-        if num_bytes == 0 || num_bytes > 4 {
-            return None;
-        }
-        let (len_bytes, rest) = rest.split_at_checked(num_bytes)?;
-        if len_bytes.first() == Some(&0) {
-            return None;
-        }
-        let len = len_bytes.iter().try_fold(0usize, |acc, &b| {
-            acc.checked_mul(256)?.checked_add(usize::from(b))
-        })?;
-        if len < 0x80 {
-            return None;
-        }
-        (len, rest)
-    };
-
-    rest.split_at_checked(len)
 }
 
-/// Validates a strictly minimal, positive DER `INTEGER` value and strips any
-/// single leading sign-extension `0x00` byte, returning its non-empty big-endian
-/// magnitude (whose first byte is guaranteed non-zero).
-fn positive_der_integer_magnitude(bytes: &[u8]) -> Option<&[u8]> {
-    let (&first, rest) = bytes.split_first()?;
-    if first & 0x80 != 0 {
-        return None;
-    }
-    if first == 0x00 {
-        let &second = rest.first()?;
-        if second & 0x80 == 0 {
-            return None;
+impl<'a> DerSlice<'a> {
+    fn take_tlv(self, expected_tag: u8) -> Result<(&'a [u8], Self), VerifyError> {
+        let (&tag, rest) = self.0.split_first().ok_or(VerifyError::InvalidPublicKey)?;
+        if tag != expected_tag {
+            return Err(VerifyError::InvalidPublicKey);
         }
-        Some(rest)
-    } else {
-        Some(bytes)
+
+        let (&first_len, rest) = rest.split_first().ok_or(VerifyError::InvalidPublicKey)?;
+        let (len, rest) = if first_len < 0x80 {
+            (usize::from(first_len), rest)
+        } else {
+            let num_bytes = usize::from(first_len & 0x7f);
+            if num_bytes == 0 || num_bytes > 4 {
+                return Err(VerifyError::InvalidPublicKey);
+            }
+            let (len_bytes, rest) = rest
+                .split_at_checked(num_bytes)
+                .ok_or(VerifyError::InvalidPublicKey)?;
+            if len_bytes.first() == Some(&0) {
+                return Err(VerifyError::InvalidPublicKey);
+            }
+            let len = len_bytes
+                .iter()
+                .try_fold(0usize, |acc, &b| {
+                    acc.checked_mul(256)?.checked_add(usize::from(b))
+                })
+                .ok_or(VerifyError::InvalidPublicKey)?;
+            if len < 0x80 {
+                return Err(VerifyError::InvalidPublicKey);
+            }
+            (len, rest)
+        };
+
+        let (value, trailing) = rest
+            .split_at_checked(len)
+            .ok_or(VerifyError::InvalidPublicKey)?;
+        Ok((value, Self(trailing)))
+    }
+
+    fn ensure_empty(self) -> Result<(), VerifyError> {
+        if self.0.is_empty() {
+            Ok(())
+        } else {
+            Err(VerifyError::InvalidPublicKey)
+        }
+    }
+}
+
+/// Strictly minimal, positive big-endian DER `INTEGER` magnitude (first byte non-zero).
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct PositiveDerUint<'a>(&'a [u8]);
+
+impl PositiveDerUint<'_> {
+    const MIN_RSA_EXPONENT: Self = Self(&[3]);
+
+    fn bit_len(self) -> Option<usize> {
+        let first = *self.0.first()?;
+        self.0
+            .len()
+            .checked_sub(1)?
+            .checked_mul(8)?
+            .checked_add(8 - first.leading_zeros() as usize)
+    }
+
+    fn is_odd(self) -> bool {
+        self.0.last().is_some_and(|&b| b & 1 == 1)
+    }
+}
+
+impl Ord for PositiveDerUint<'_> {
+    fn cmp(&self, other: &Self) -> Ordering {
+        self.0
+            .len()
+            .cmp(&other.0.len())
+            .then_with(|| self.0.cmp(other.0))
+    }
+}
+
+impl PartialOrd for PositiveDerUint<'_> {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl<'a> TryFrom<&'a [u8]> for PositiveDerUint<'a> {
+    type Error = VerifyError;
+
+    fn try_from(bytes: &'a [u8]) -> Result<Self, Self::Error> {
+        let (&first, rest) = bytes.split_first().ok_or(VerifyError::InvalidPublicKey)?;
+        if first & 0x80 != 0 {
+            return Err(VerifyError::InvalidPublicKey);
+        }
+        if first == 0x00 {
+            let &second = rest.first().ok_or(VerifyError::InvalidPublicKey)?;
+            if second & 0x80 == 0 {
+                return Err(VerifyError::InvalidPublicKey);
+            }
+            Ok(Self(rest))
+        } else {
+            Ok(Self(bytes))
+        }
     }
 }
 
@@ -323,7 +389,9 @@ mod tests {
         );
 
         // Extra third element in SEQUENCE
-        let (seq_body, _) = read_der_tlv(&pk, DER_TAG_SEQUENCE).unwrap();
+        let (seq_body, _) = DerSlice::from(pk.as_slice())
+            .take_tlv(DER_TAG_SEQUENCE)
+            .unwrap();
         let mut extra_body = seq_body.to_vec();
         extra_body.extend_from_slice(&[0x02, 0x01, 0x03]);
         let extra = encode_der_tlv(DER_TAG_SEQUENCE, &extra_body);

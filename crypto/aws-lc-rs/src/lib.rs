@@ -83,7 +83,7 @@ impl SignatureVerifier for AwsLcProvider {
                 ecdsa::verify(curve, digest, input)
             }
             VerificationAlgorithm::Known(VerificationScheme::RsaPkcs1(digest)) => {
-                rsa::verify(digest, input)
+                rsa::RsaPkcs1Verifier::try_from(digest)?.verify(input)
             }
             VerificationAlgorithm::Known(_) | VerificationAlgorithm::Custom { .. } => {
                 Err(VerifyError::UnsupportedAlgorithm)
