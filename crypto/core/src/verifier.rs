@@ -28,12 +28,12 @@ use crate::input::VerificationInput;
 /// }
 ///
 /// let input = VerificationInput::new(
-///     SubjectPublicKeyBytes::from_raw(b"pk")?,
-///     TbsBytes::from_der(b""),
-///     SignatureBytes::from_raw(b"sig")?,
+///     SubjectPublicKeyBytes::try_from(b"pk".as_slice())?,
+///     TbsBytes::from(b"".as_slice()),
+///     SignatureBytes::try_from(b"sig".as_slice())?,
 /// );
 /// let v: &dyn SignatureVerifier = &Stub;
-/// let alg = VerificationAlgorithm::Known(VerificationScheme::Ed25519);
+/// let alg = VerificationAlgorithm::from(VerificationScheme::Ed25519);
 /// assert_eq!(v.verify(alg, input), Err(VerifyError::UnsupportedAlgorithm));
 /// # Ok::<(), VerifyError>(())
 /// ```
@@ -52,17 +52,35 @@ pub trait SignatureVerifier: Send + Sync + Debug {
     ) -> Result<(), VerifyError>;
 }
 
-macro_rules! impl_delegating_verifier {
-    ($v:ident => $($ty:ty),+ $(,)?) => {$(
-        impl<$v: SignatureVerifier + ?Sized> SignatureVerifier for $ty {
-            fn verify(&self, alg: VerificationAlgorithm<'_>, input: VerificationInput<'_>) -> Result<(), VerifyError> {
-                (**self).verify(alg, input)
-            }
-        }
-    )+};
+impl<V: SignatureVerifier + ?Sized> SignatureVerifier for &V {
+    fn verify(
+        &self,
+        algorithm: VerificationAlgorithm<'_>,
+        input: VerificationInput<'_>,
+    ) -> Result<(), VerifyError> {
+        (**self).verify(algorithm, input)
+    }
 }
 
-impl_delegating_verifier!(V => &V, Box<V>, Arc<V>);
+impl<V: SignatureVerifier + ?Sized> SignatureVerifier for Box<V> {
+    fn verify(
+        &self,
+        algorithm: VerificationAlgorithm<'_>,
+        input: VerificationInput<'_>,
+    ) -> Result<(), VerifyError> {
+        (**self).verify(algorithm, input)
+    }
+}
+
+impl<V: SignatureVerifier + ?Sized> SignatureVerifier for Arc<V> {
+    fn verify(
+        &self,
+        algorithm: VerificationAlgorithm<'_>,
+        input: VerificationInput<'_>,
+    ) -> Result<(), VerifyError> {
+        (**self).verify(algorithm, input)
+    }
+}
 
 #[cfg(test)]
 mod tests {
@@ -93,12 +111,21 @@ mod tests {
 
     #[test]
     fn static_and_dynamic_dispatch_via_blanket_impls() {
+        use std::str::FromStr;
+        use tsumiki_asn1::ObjectIdentifier;
+        use tsumiki_pkix_types::AlgorithmIdentifier;
+
         let mock = Mock(Ok(()));
-        let alg = VerificationAlgorithm::Known(VerificationScheme::Ed25519);
+        let alg = VerificationAlgorithm::from(VerificationScheme::Ed25519);
+        let custom_id = AlgorithmIdentifier::new(ObjectIdentifier::from_str("1.2.3.4").unwrap());
+        let custom = VerificationAlgorithm::Custom {
+            public_key_alg: &custom_id,
+            signature_alg: &custom_id,
+        };
         let inp = VerificationInput::new(
-            SubjectPublicKeyBytes::from_raw(&[4]).unwrap(),
-            TbsBytes::from_der(b"tbs"),
-            SignatureBytes::from_raw(&[0x30]).unwrap(),
+            SubjectPublicKeyBytes::try_from([4u8].as_slice()).unwrap(),
+            TbsBytes::from(b"tbs".as_slice()),
+            SignatureBytes::try_from([0x30u8].as_slice()).unwrap(),
         );
         let dyn_ref: &dyn SignatureVerifier = &mock;
         let boxed: Box<dyn SignatureVerifier> = Box::new(Mock(Ok(())));
@@ -109,5 +136,8 @@ mod tests {
         assert_eq!(run(&dyn_ref, alg, inp), Ok(()));
         assert_eq!(run(&boxed, alg, inp), Ok(()));
         assert_eq!(run(&arced, alg, inp), Err(InvalidSignature));
+        assert_eq!(run(dyn_ref, custom, inp), Err(UnsupportedAlgorithm));
+        assert_eq!(run(&boxed, custom, inp), Err(UnsupportedAlgorithm));
+        assert_eq!(run(&arced, custom, inp), Err(UnsupportedAlgorithm));
     }
 }
