@@ -104,12 +104,25 @@ impl From<VerificationScheme> for VerificationAlgorithm<'_> {
     }
 }
 
+impl fmt::Display for VerificationAlgorithm<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Known(scheme) => fmt::Display::fmt(scheme, f),
+            Self::Custom {
+                public_key_alg,
+                signature_alg,
+            } => write!(f, "custom(key={public_key_alg}, sig={signature_alg})"),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use rstest::rstest;
     use std::str::FromStr;
     use tsumiki_asn1::ObjectIdentifier;
+    use tsumiki_pkix_types::AlgorithmParameters;
 
     #[test]
     fn known_returns_scheme_only_for_known_variant() {
@@ -151,5 +164,23 @@ mod tests {
     #[case(VerificationScheme::Ed25519, "Ed25519")]
     fn display_formats_schemes(#[case] scheme: VerificationScheme, #[case] expected: &str) {
         assert_eq!(scheme.to_string(), expected);
+        assert_eq!(VerificationAlgorithm::from(scheme).to_string(), expected);
+    }
+
+    #[test]
+    fn display_formats_custom_algorithm() {
+        let pk_alg = AlgorithmIdentifier::new_with_params(
+            ObjectIdentifier::from_str("1.2.3.4").unwrap(),
+            AlgorithmParameters::Null,
+        );
+        let sig_alg = AlgorithmIdentifier::new(ObjectIdentifier::from_str("1.2.3.5").unwrap());
+        let custom = VerificationAlgorithm::Custom {
+            public_key_alg: &pk_alg,
+            signature_alg: &sig_alg,
+        };
+        assert_eq!(
+            custom.to_string(),
+            "custom(key=1.2.3.4 (Null), sig=1.2.3.5)"
+        );
     }
 }

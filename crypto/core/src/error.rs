@@ -4,7 +4,7 @@
 ///
 /// Only [`VerifyError::UnsupportedAlgorithm`] is eligible for fallback composition;
 /// all other variants are hard non-fallback failures.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, thiserror::Error)]
 #[non_exhaustive]
 pub enum VerifyError {
     /// Verifier does not handle this algorithm (eligible for fallback).
